@@ -1112,6 +1112,9 @@ msgstr "Tillståndet period upphör att gälla"
 msgid "Failed to create the order"
 msgstr "Misslyckades med att skapa beställningen"
 
+msgid "Email is required to create an order"
+msgstr "En e-postadress krävs för att skapa en beställning."
+
 msgid ""
 "This message has been sent automatically from the system. Please do not "
 "reply to this message as replies will not be processed."

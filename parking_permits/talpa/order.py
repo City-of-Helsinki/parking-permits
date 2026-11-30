@@ -9,7 +9,11 @@ from django.db import transaction
 from django.utils import timezone as tz
 from django.utils.translation import gettext_lazy as _
 
-from parking_permits.exceptions import OrderCreationFailedError, SetTalpaFlowStepsError
+from parking_permits.exceptions import (
+    InvalidEmailError,
+    OrderCreationFailedError,
+    SetTalpaFlowStepsError,
+)
 from parking_permits.models.order import OrderPaymentType, OrderType
 from parking_permits.talpa.pricing import Pricing
 from parking_permits.utils import (
@@ -279,6 +283,9 @@ class TalpaOrderManager:
 
     @classmethod
     def send_to_talpa(cls, order, ext_request=None):
+        if not order.customer.email or not order.customer.email.strip():
+            raise InvalidEmailError(_("Email is required to create an order"))
+
         cls.set_order_details(order)
         order_data = cls.create_order_data(order, ext_request)
         order_data_raw = json.dumps(order_data, default=str)

@@ -1,8 +1,10 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.test import TestCase
 
+from parking_permits.exceptions import InvalidEmailError
 from parking_permits.talpa.order import TalpaOrderManager
 from parking_permits.talpa.pricing import Pricing
 from parking_permits.tests.factories.order import OrderItemFactory
@@ -44,6 +46,19 @@ def test_add_pricing():
 
 
 class TestTalpaOrderManager(TestCase):
+    def test_send_to_talpa_rejects_missing_customer_email(self):
+        order = OrderItemFactory().order
+        order.customer.email = "  "
+        order.customer.save(update_fields=["email"])
+
+        with patch("parking_permits.talpa.order.requests.post") as post:
+            with self.assertRaisesRegex(
+                InvalidEmailError, "Email is required to create an order"
+            ):
+                TalpaOrderManager.send_to_talpa(order)
+
+        post.assert_not_called()
+
     def test_create_order_data(self):
         order_item = OrderItemFactory(
             unit_price=Decimal(30),
