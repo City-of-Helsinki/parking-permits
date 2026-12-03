@@ -103,7 +103,59 @@ def get_validated_subscription_data(
     }
 
 
-class PaymentViewTestCase(APITestCase):
+WEBHOOK_VIEW_NAMES = [
+    "parking_permits:payment-notify",
+    "parking_permits:order-notify",
+    "parking_permits:subscription-notify",
+]
+
+
+@pytest.mark.parametrize("view_name", WEBHOOK_VIEW_NAMES)
+@pytest.mark.parametrize(
+    "api_key",
+    [None, "incorrect-key"],
+    ids=["missing-key", "incorrect-key"],
+)
+@pytest.mark.django_db
+def test_talpa_webhook_rejects_missing_or_incorrect_api_key(client, view_name, api_key):
+    headers = {} if api_key is None else {"HTTP_WEBHOOK_API_KEY": api_key}
+    response = client.post(
+        reverse(view_name),
+        data={},
+        content_type="application/json",
+        **headers,
+    )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("view_name", WEBHOOK_VIEW_NAMES)
+@pytest.mark.django_db
+def test_talpa_webhook_accepts_valid_api_key(client, settings, view_name):
+    response = client.post(
+        reverse(view_name),
+        data={},
+        content_type="application/json",
+        HTTP_WEBHOOK_API_KEY=settings.TALPA_WEBHOOK_API_KEY,
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.django_db
+def test_non_webhook_talpa_endpoint_does_not_require_webhook_api_key(client):
+    response = client.get(reverse("parking_permits:product-list"))
+
+    assert response.status_code == 200
+
+
+class TalpaWebhookTestCase(APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.credentials(HTTP_WEBHOOK_API_KEY=settings.TALPA_WEBHOOK_API_KEY)
+
+
+class PaymentViewTestCase(TalpaWebhookTestCase):
     talpa_order_id = "d86ca61d-97e9-410a-a1e3-4894873b1b35"
     url = reverse_lazy("parking_permits:payment-notify")
 
@@ -1194,7 +1246,7 @@ class ResolveRightOfPurchaseViewTestCase(APITestCase):
         self.assertEqual(response.data.get("userId"), str(user.uuid))
 
 
-class OrderViewTestCase(APITestCase):
+class OrderViewTestCase(TalpaWebhookTestCase):
     def test_order_view_should_return_bad_request_if_talpa_order_id_missing(self):
         url = reverse("parking_permits:order-notify")
         data = {
@@ -1597,7 +1649,7 @@ class OrderViewTestCase(APITestCase):
         )
 
 
-class SubscriptionViewTestCase(APITestCase):
+class SubscriptionViewTestCase(TalpaWebhookTestCase):
     def test_subscription_view_should_return_bad_request_if_talpa_order_id_missing(
         self,
     ):

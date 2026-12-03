@@ -1,3 +1,7 @@
+import os
+
+os.environ["TALPA_WEBHOOK_API_KEY"] = "test-webhook-api-key"
+
 from .settings import *  # noqa
 
 FIELD_ENCRYPTION_KEYS = [

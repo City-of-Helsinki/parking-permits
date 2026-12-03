@@ -42,7 +42,9 @@ FROM appbase AS production
 # ==============================
 COPY . .
 
-RUN SECRET_KEY="only-used-for-collectstatic" DATABASE_URL="sqlite:///" \
+RUN export SECRET_KEY="only-used-for-collectstatic" \
+    DATABASE_URL="sqlite:///" \
+    TALPA_WEBHOOK_API_KEY="build-only-not-a-secret" && \
     python manage.py collectstatic --noinput && \
     python manage.py compilemessages
 

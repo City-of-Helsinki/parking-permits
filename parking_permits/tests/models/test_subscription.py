@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from dateutil.relativedelta import relativedelta
+from django.conf import settings
 from django.test import TestCase
 from django.urls import reverse, reverse_lazy
 from freezegun import freeze_time
@@ -56,6 +57,10 @@ def get_validated_order_data(talpa_order_id, talpa_order_item_id):
 
 
 class TestSubscriptionTestCase(TestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.defaults["HTTP_WEBHOOK_API_KEY"] = settings.TALPA_WEBHOOK_API_KEY
+
     @pytest.mark.django_db()
     @patch(MOCK_SYNC_WITH_PARKKIHUBI)
     @patch(MOCK_SEND_PERMIT_EMAIL)

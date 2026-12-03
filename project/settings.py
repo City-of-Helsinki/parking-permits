@@ -6,6 +6,7 @@ import dj_database_url
 import environ
 import sentry_sdk
 from corsheaders.defaults import default_headers
+from django.core.exceptions import ImproperlyConfigured
 from sentry_sdk.integrations.django import DjangoIntegration
 
 GDAL_LIBRARY_PATH = os_environ.get("GDAL_LIBRARY_PATH")
@@ -22,6 +23,7 @@ env = environ.Env(
     DATABASE_PASSWORD=(str, ""),
     TALPA_NAMESPACE=(str, "asukaspysakointi"),
     TALPA_API_KEY=(str, ""),
+    TALPA_WEBHOOK_API_KEY=(str, ""),
     TALPA_MERCHANT_EXPERIENCE_API=(
         str,
         "",
@@ -217,6 +219,17 @@ STATIC_ROOT = BASE_DIR / "static-files"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# API documentation
+SWAGGER_SETTINGS = {
+    "SECURITY_DEFINITIONS": {
+        "TalpaWebhookApiKey": {
+            "type": "apiKey",
+            "name": "webhook-api-key",
+            "in": "header",
+        }
+    }
+}
+
 # SESSIONS/CSRF
 CSRF_USE_SESSIONS = True
 SESSION_COOKIE_SECURE = True
@@ -227,6 +240,9 @@ TALPA_MERCHANT_EXPERIENCE_API = env("TALPA_MERCHANT_EXPERIENCE_API")
 TALPA_PRODUCT_EXPERIENCE_API = env("TALPA_PRODUCT_EXPERIENCE_API")
 TALPA_ORDER_EXPERIENCE_API = env("TALPA_ORDER_EXPERIENCE_API")
 TALPA_API_KEY = env("TALPA_API_KEY")
+TALPA_WEBHOOK_API_KEY = env("TALPA_WEBHOOK_API_KEY")
+if not TALPA_WEBHOOK_API_KEY.strip():
+    raise ImproperlyConfigured("TALPA_WEBHOOK_API_KEY must be configured.")
 TALPA_SUBSCRIPTION_PERIOD_UNIT = env("TALPA_SUBSCRIPTION_PERIOD_UNIT")
 TALPA_ORDER_PAYMENT_MAX_PERIOD_MINS = env("TALPA_ORDER_PAYMENT_MAX_PERIOD_MINS")
 TALPA_ORDER_PAYMENT_WEBHOOK_WAIT_BUFFER_MINS = env(
