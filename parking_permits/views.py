@@ -23,12 +23,14 @@ from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from helsinki_gdpr.views import DryRunSerializer, GDPRAPIView, GDPRScopesPermission
 from rest_framework import generics, mixins
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_api_key.permissions import HasAPIKey
 
 import audit_logger as audit
 from audit_logger import AuditMsg
+from parking_permits.authentication import TalpaWebhookAuthentication
 from parking_permits.models.reporting import PermitCountSnapshot
 
 from .constants import DEFAULT_VAT, Origin
@@ -470,7 +472,12 @@ class TalpaResolveRightOfPurchase(APIView):
         return Response(res)
 
 
-class PaymentView(APIView):
+class TalpaWebhookView(APIView):
+    authentication_classes = [TalpaWebhookAuthentication]
+    permission_classes = [IsAuthenticated]
+
+
+class PaymentView(TalpaWebhookView):
     @staticmethod
     def _validate_subscription_renewal(order):
         for order_item in order.order_items.select_related("permit", "subscription"):
@@ -509,7 +516,7 @@ class PaymentView(APIView):
     @swagger_auto_schema(
         operation_description="Process payment notifications.",
         request_body=PaymentSerializer,
-        security=[],
+        security=[{"TalpaWebhookApiKey": []}],
         responses={
             200: openapi.Response(
                 "Payment received response", MessageResponseSerializer
@@ -661,7 +668,7 @@ class PaymentView(APIView):
             return bad_request_response(f"Unknown payment event type {event_type}")
 
 
-class OrderView(APIView):
+class OrderView(TalpaWebhookView):
     @staticmethod
     def _handle_order_cancelled(talpa_order_id):
         try:
@@ -814,7 +821,7 @@ class OrderView(APIView):
     @swagger_auto_schema(
         operation_description="Process order notifications.",
         request_body=OrderSerializer,
-        security=[],
+        security=[{"TalpaWebhookApiKey": []}],
         responses={
             200: openapi.Response("Order received response", MessageResponseSerializer)
         },
@@ -845,11 +852,11 @@ class OrderView(APIView):
         return bad_request_response(f"Unknown order event type {event_type}")
 
 
-class SubscriptionView(APIView):
+class SubscriptionView(TalpaWebhookView):
     @swagger_auto_schema(
         operation_description="Process subscription notifications.",
         request_body=SubscriptionSerializer,
-        security=[],
+        security=[{"TalpaWebhookApiKey": []}],
         responses={
             200: openapi.Response(
                 "Subscription event received response", MessageResponseSerializer

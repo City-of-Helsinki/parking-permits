@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from dateutil.relativedelta import relativedelta
+from django.conf import settings
 from django.db import IntegrityError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import RequestFactory
@@ -227,6 +228,7 @@ def notify(order):
         "/",
         {"eventType": "PAYMENT_PAID", "orderId": str(order.talpa_order_id)},
         format="json",
+        HTTP_WEBHOOK_API_KEY=settings.TALPA_WEBHOOK_API_KEY,
     )
     return PaymentView.as_view()(request).status_code
 
