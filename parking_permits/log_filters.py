@@ -6,6 +6,16 @@ from audit_logger.utils import EXCEPTION_SUMMARY_ATTR, format_exception_summary
 from parking_permits.exceptions import ParkingPermitValidationError
 
 
+class GunicornHealthCheckFilter(logging.Filter):
+    health_check_paths = frozenset({"/healthz/", "/readiness/"})
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return (
+            not isinstance(args, dict) or args.get("U") not in self.health_check_paths
+        )
+
+
 class ValidationErrorSummaryFilter(logging.Filter):
     """
     Logging filter that strips the traceback from log records of expected

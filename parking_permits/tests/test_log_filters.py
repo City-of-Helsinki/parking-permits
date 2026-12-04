@@ -19,7 +19,10 @@ from parking_permits.exceptions import (
     ParkingPermitBaseError,
     ParkingPermitValidationError,
 )
-from parking_permits.log_filters import ValidationErrorSummaryFilter
+from parking_permits.log_filters import (
+    GunicornHealthCheckFilter,
+    ValidationErrorSummaryFilter,
+)
 from users.tests.factories.user import GroupFactory, UserFactory
 
 VALIDATION_ERRORS = [
@@ -164,6 +167,48 @@ class TestValidationErrorSummaryFilter:
         assert ValidationErrorSummaryFilter().filter(record) is record
 
         assert record.getMessage() == "Hello world"
+
+
+class TestGunicornHealthCheckFilter:
+    @pytest.mark.parametrize("path", ["/healthz/", "/readiness/"])
+    def test_filters_health_check_access_logs(self, path):
+        record = logging.LogRecord(
+            name="gunicorn.access",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg="access",
+            args=({"U": path},),
+            exc_info=None,
+        )
+
+        assert not GunicornHealthCheckFilter().filter(record)
+
+    def test_keeps_other_access_logs(self):
+        record = logging.LogRecord(
+            name="gunicorn.access",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg="access",
+            args=({"U": "/api/permits/"},),
+            exc_info=None,
+        )
+
+        assert GunicornHealthCheckFilter().filter(record)
+
+    def test_keeps_records_without_gunicorn_access_atoms(self):
+        record = logging.LogRecord(
+            name="application",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg="application log",
+            args=(),
+            exc_info=None,
+        )
+
+        assert GunicornHealthCheckFilter().filter(record)
 
 
 extend_permit_mutation = """

@@ -11,7 +11,10 @@ logconfig_dict = {
     "filters": {
         "context": {
             "()": "logger_extra.filter.LoggerContextFilter",
-        }
+        },
+        "health_checks": {
+            "()": "parking_permits.log_filters.GunicornHealthCheckFilter",
+        },
     },
     "formatters": {
         "json": {
@@ -43,6 +46,7 @@ logconfig_dict = {
         "gunicorn.access": {
             "level": "INFO",
             "handlers": ["console"],
+            "filters": ["health_checks"],
             "propagate": False,
         },
         "gunicorn.error": {
