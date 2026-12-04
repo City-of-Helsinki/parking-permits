@@ -1,5 +1,7 @@
 # https://docs.gunicorn.org/en/stable/settings.html
-from logger_extra.extras.gunicorn import JsonErrorFormatter, JsonFormatter
+from logger_extra.extras.gunicorn import JsonErrorFormatter
+
+from parking_permits.log_formatters import GunicornAccessJsonFormatter
 
 wsgi_app = "project.wsgi"
 bind = "0.0.0.0:8888"
@@ -11,11 +13,14 @@ logconfig_dict = {
     "filters": {
         "context": {
             "()": "logger_extra.filter.LoggerContextFilter",
-        }
+        },
+        "health_checks": {
+            "()": "parking_permits.log_filters.GunicornHealthCheckFilter",
+        },
     },
     "formatters": {
         "json": {
-            "()": JsonFormatter,
+            "()": GunicornAccessJsonFormatter,
         },
         "json_error": {
             "()": JsonErrorFormatter,
@@ -43,6 +48,7 @@ logconfig_dict = {
         "gunicorn.access": {
             "level": "INFO",
             "handlers": ["console"],
+            "filters": ["health_checks"],
             "propagate": False,
         },
         "gunicorn.error": {
