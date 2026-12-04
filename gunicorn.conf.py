@@ -1,5 +1,7 @@
 # https://docs.gunicorn.org/en/stable/settings.html
-from logger_extra.extras.gunicorn import JsonErrorFormatter, JsonFormatter
+from logger_extra.extras.gunicorn import JsonErrorFormatter
+
+from parking_permits.log_formatters import GunicornAccessJsonFormatter
 
 wsgi_app = "project.wsgi"
 bind = "0.0.0.0:8888"
@@ -18,7 +20,7 @@ logconfig_dict = {
     },
     "formatters": {
         "json": {
-            "()": JsonFormatter,
+            "()": GunicornAccessJsonFormatter,
         },
         "json_error": {
             "()": JsonErrorFormatter,
