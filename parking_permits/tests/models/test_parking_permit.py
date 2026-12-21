@@ -2022,6 +2022,30 @@ class ParkingPermitTestCase(TestCase):
         # No exceptions raised by now => all good
 
 
+class HasAddressChangedTestCase(TestCase):
+    def test_security_ban_without_permit_address_is_not_a_change(self):
+        customer = CustomerFactory(address_security_ban=True)
+        permit = ParkingPermitFactory(customer=customer, address=None)
+        self.assertFalse(permit.has_address_changed)
+
+    def test_missing_permit_address_without_security_ban_is_a_change(self):
+        customer = CustomerFactory(address_security_ban=False)
+        permit = ParkingPermitFactory(customer=customer, address=None)
+        self.assertTrue(permit.has_address_changed)
+
+    def test_permit_address_not_matching_customer_is_a_change(self):
+        customer = CustomerFactory(address_security_ban=True)
+        permit = ParkingPermitFactory(customer=customer)
+        self.assertTrue(permit.has_address_changed)
+
+    def test_permit_address_matching_customer_is_not_a_change(self):
+        customer = CustomerFactory()
+        permit = ParkingPermitFactory(
+            customer=customer, address=customer.primary_address
+        )
+        self.assertFalse(permit.has_address_changed)
+
+
 class InitOrderForPermitMixin:
     def init_order_for_permit(
         self,
