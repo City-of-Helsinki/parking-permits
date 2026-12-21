@@ -3,7 +3,7 @@ import copy
 import zoneinfo
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_UP, Decimal
 from itertools import chain
 from typing import Any, Optional
@@ -14,7 +14,6 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone as tz
 from graphql import GraphQLResolveInfo
-from pytz import utc
 
 HELSINKI_TZ = zoneinfo.ZoneInfo("Europe/Helsinki")
 
@@ -188,7 +187,7 @@ def find_next_date(dt, day):
 
 def date_time_to_utc(dt):
     return (
-        dt.replace(microsecond=0).astimezone(utc).replace(tzinfo=None).isoformat() + "Z"
+        dt.replace(microsecond=0).astimezone(UTC).replace(tzinfo=None).isoformat() + "Z"
     )
 
 

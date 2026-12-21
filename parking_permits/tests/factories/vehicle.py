@@ -1,8 +1,8 @@
 import random
 import string
+from datetime import UTC
 
 import factory
-import pytz
 
 from parking_permits.models import Vehicle
 from parking_permits.models.temporary_vehicle import TemporaryVehicle
@@ -38,14 +38,10 @@ class VehicleFactory(factory.django.DjangoModelFactory):
 class TemporaryVehicleFactory(factory.django.DjangoModelFactory):
     vehicle = factory.SubFactory(VehicleFactory)
     start_time = factory.LazyFunction(
-        lambda: fake.date_time_between(
-            start_date="-2d", end_date="-1d", tzinfo=pytz.utc
-        )
+        lambda: fake.date_time_between(start_date="-2d", end_date="-1d", tzinfo=UTC)
     )
     end_time = factory.LazyFunction(
-        lambda: fake.date_time_between(
-            start_date="+1d", end_date="+2d", tzinfo=pytz.utc
-        )
+        lambda: fake.date_time_between(start_date="+1d", end_date="+2d", tzinfo=UTC)
     )
 
     class Meta:
