@@ -1,8 +1,7 @@
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-import pytz
 from dateutil.relativedelta import relativedelta
 from django.test import TestCase, override_settings
 from django.utils import timezone, translation
@@ -1606,8 +1605,8 @@ class ParkingPermitTestCase(TestCase):
         permit = ParkingPermitFactory(
             status=ParkingPermitStatus.VALID,
             contract_type=ContractType.OPEN_ENDED,
-            start_time=timezone.make_aware(datetime(2024, 1, 1, 12, 0), pytz.UTC),
-            end_time=timezone.make_aware(datetime(2024, 1, 31, 21, 59), pytz.UTC),
+            start_time=timezone.make_aware(datetime(2024, 1, 1, 12, 0), UTC),
+            end_time=timezone.make_aware(datetime(2024, 1, 31, 21, 59), UTC),
             month_count=1,
         )
 
@@ -1630,8 +1629,8 @@ class ParkingPermitTestCase(TestCase):
         permit = ParkingPermitFactory(
             status=ParkingPermitStatus.VALID,
             contract_type=ContractType.OPEN_ENDED,
-            start_time=timezone.make_aware(datetime(2024, 1, 11, 12, 0), pytz.UTC),
-            end_time=timezone.make_aware(datetime(2024, 3, 10, 21, 59), pytz.UTC),
+            start_time=timezone.make_aware(datetime(2024, 1, 11, 12, 0), UTC),
+            end_time=timezone.make_aware(datetime(2024, 3, 10, 21, 59), UTC),
             month_count=1,
         )
 
@@ -1654,8 +1653,8 @@ class ParkingPermitTestCase(TestCase):
         permit = ParkingPermitFactory(
             status=ParkingPermitStatus.VALID,
             contract_type=ContractType.OPEN_ENDED,
-            start_time=timezone.make_aware(datetime(2024, 1, 13, 12, 0), pytz.UTC),
-            end_time=timezone.make_aware(datetime(2024, 10, 12, 20, 59), pytz.UTC),
+            start_time=timezone.make_aware(datetime(2024, 1, 13, 12, 0), UTC),
+            end_time=timezone.make_aware(datetime(2024, 10, 12, 20, 59), UTC),
             month_count=1,
         )
 
@@ -1679,8 +1678,8 @@ class ParkingPermitTestCase(TestCase):
         permit = ParkingPermitFactory(
             status=ParkingPermitStatus.VALID,
             contract_type=ContractType.OPEN_ENDED,
-            start_time=timezone.make_aware(datetime(2024, 1, 10, 12, 0), pytz.UTC),
-            end_time=timezone.make_aware(datetime(2024, 10, 8, 20, 59), pytz.UTC),
+            start_time=timezone.make_aware(datetime(2024, 1, 10, 12, 0), UTC),
+            end_time=timezone.make_aware(datetime(2024, 10, 8, 20, 59), UTC),
             month_count=1,
         )
 
@@ -1703,8 +1702,8 @@ class ParkingPermitTestCase(TestCase):
         permit = ParkingPermitFactory(
             status=ParkingPermitStatus.VALID,
             contract_type=ContractType.OPEN_ENDED,
-            start_time=timezone.make_aware(datetime(2024, 1, 10, 12, 0), pytz.UTC),
-            end_time=timezone.make_aware(datetime(2024, 10, 8, 20, 59), pytz.UTC),
+            start_time=timezone.make_aware(datetime(2024, 1, 10, 12, 0), UTC),
+            end_time=timezone.make_aware(datetime(2024, 10, 8, 20, 59), UTC),
             month_count=1,
         )
 
