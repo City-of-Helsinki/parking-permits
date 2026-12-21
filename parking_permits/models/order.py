@@ -526,7 +526,7 @@ class Order(SerializableMixin, TimestampedModelMixin, UserStampedModelMixin):
     @property
     def vat_values(self):
         # gather distinct vat values from all order items
-        return set([item.vat for item in self.order_items.all()])
+        return {item.vat for item in self.order_items.all()}
 
     @property
     def vat(self):

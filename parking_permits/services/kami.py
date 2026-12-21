@@ -61,8 +61,8 @@ def get_wfs_result(street_name="", street_number_token=""):
         xml_response = xmltodict.parse(response.content)
 
         error_message = (
-            xml_response.get("ows:ExceptionReport", dict())
-            .get("ows:Exception", dict())
+            xml_response.get("ows:ExceptionReport", {})
+            .get("ows:Exception", {})
             .get("ows:ExceptionText", "Unknown Error")
         )
         raise requests.HTTPError(error_message, response=response)
@@ -107,8 +107,8 @@ def search_address(search_text):
         xml_response = xmltodict.parse(response.content)
 
         error_message = (
-            xml_response.get("ows:ExceptionReport", dict())
-            .get("ows:Exception", dict())
+            xml_response.get("ows:ExceptionReport", {})
+            .get("ows:Exception", {})
             .get("ows:ExceptionText", "Unknown Error")
         )
         raise requests.HTTPError(error_message, response=response)
@@ -140,16 +140,16 @@ def parse_feature(feature):
         zone = ParkingZone.objects.get_for_location(location)
     except ParkingZone.DoesNotExist:
         zone = None
-    return dict(
-        street_name=properties.get("katunimi", ""),
-        street_name_sv=properties.get("gatan", ""),
-        street_number=properties.get("osoitenumero_teksti", ""),
-        postal_code=properties.get("postinumero", ""),
-        city=properties.get("kaupunki", "").upper(),
-        city_sv=properties.get("staden", "").upper(),
-        location=location,
-        zone=zone,
-    )
+    return {
+        "street_name": properties.get("katunimi", ""),
+        "street_name_sv": properties.get("gatan", ""),
+        "street_number": properties.get("osoitenumero_teksti", ""),
+        "postal_code": properties.get("postinumero", ""),
+        "city": properties.get("kaupunki", "").upper(),
+        "city_sv": properties.get("staden", "").upper(),
+        "location": location,
+        "zone": zone,
+    }
 
 
 def extract_street_number_and_apartment(street_data):

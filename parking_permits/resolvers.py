@@ -57,11 +57,11 @@ from .validators import clean_email
 logger = logging.getLogger("db")
 audit_logger = audit.get_audit_logger_adapter(
     "audit",
-    dict(
-        origin=Origin.WEBSHOP,
-        reason=audit.Reason.SELF_SERVICE,
-        event_type=audit.EventType.APP,
-    ),
+    {
+        "origin": Origin.WEBSHOP,
+        "reason": audit.Reason.SELF_SERVICE,
+        "event_type": audit.EventType.APP,
+    },
     autolog_config={
         "autoactor": get_user_from_resolver_args,
         "autostatus": True,

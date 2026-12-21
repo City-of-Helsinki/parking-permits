@@ -109,11 +109,11 @@ from .validators import clean_email
 logger = logging.getLogger("db")
 audit_logger = audit.get_audit_logger_adapter(
     "audit",
-    dict(
-        origin=Origin.ADMIN_UI,
-        reason=audit.Reason.ADMIN_SERVICE,
-        event_type=audit.EventType.APP,
-    ),
+    {
+        "origin": Origin.ADMIN_UI,
+        "reason": audit.Reason.ADMIN_SERVICE,
+        "event_type": audit.EventType.APP,
+    },
     autolog_config={
         "autoactor": get_user_from_resolver_args,
         "autostatus": True,
@@ -156,7 +156,7 @@ def _audit_post_process_paged_search(
      -> {"page_info": dict, "objects": QuerySet}
     """
     try:
-        msg.extra = dict()
+        msg.extra = {}
         msg.extra["page_info"] = page_input
         msg.extra["order_by"] = order_by
         msg.extra["search_params"] = search_params

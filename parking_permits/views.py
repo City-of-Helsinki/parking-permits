@@ -104,9 +104,7 @@ logger = logging.getLogger("db")
 
 audit_logger = audit.get_audit_logger_adapter(
     "audit",
-    dict(
-        event_type=audit.EventType.APP,
-    ),
+    {"event_type": audit.EventType.APP},
     autolog_config={
         "autostatus": True,
         "kwarg_name": "audit_msg",
