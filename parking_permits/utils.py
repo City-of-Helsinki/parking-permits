@@ -401,9 +401,7 @@ def calc_net_price(gross_price: Currency, vat: Currency) -> Decimal:
     If gross or vat is zero or None, returns zero.
     """
     return (
-        Decimal(gross_price) / Decimal(1 + (Decimal(vat or 0)))
-        if gross_price and vat
-        else Decimal(0)
+        Decimal(gross_price) / (1 + Decimal(vat)) if gross_price and vat else Decimal(0)
     )
 
 

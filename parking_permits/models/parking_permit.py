@@ -594,8 +594,12 @@ class ParkingPermit(SerializableMixin, TimestampedModelMixin):
     @property
     def has_address_changed(self):
         customer_addresses = [
-            self.customer.primary_address,
-            self.customer.other_address,
+            address
+            for address in (
+                self.customer.primary_address,
+                self.customer.other_address,
+            )
+            if address
         ]
         if not self.address and not customer_addresses:
             return False
