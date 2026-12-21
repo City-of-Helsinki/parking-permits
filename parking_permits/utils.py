@@ -55,7 +55,7 @@ class DefaultOrderedDict(OrderedDict):
 
     def __reduce__(self):
         if self.default_factory is None:
-            args = tuple()
+            args = ()
         else:
             args = (self.default_factory,)
         return type(self), args, None, None, self.items()
@@ -277,7 +277,7 @@ def get_meta_value(meta_pair_list, meta_pair_key):
 
 
 def snake_to_camel_dict(dictionary):
-    res = dict()
+    res = {}
     for key in dictionary.keys():
         if isinstance(dictionary[key], dict):
             res[camel_str(key)] = snake_to_camel_dict(dictionary[key])
@@ -325,7 +325,7 @@ def get_model_diff(a: models.Model, b: models.Model, fields: list = None) -> dic
             f"Must be an instance of {type(models.Model)} or "
             f"its subclass (was: {type(a)}"
         )
-    difference = dict()
+    difference = {}
     a_dict = vars(a)
     b_dict = vars(b)
     for field_name in a_dict.keys():
@@ -346,7 +346,7 @@ class ModelDiffer:
         self.b = instance
         self.fields = fields
         self._finished = False
-        self._result = dict()
+        self._result = {}
 
     @staticmethod
     def start(obj: models.Model, fields: list[str] = None):
@@ -374,7 +374,7 @@ class ModelDiffer:
 
 
 def flatten_dict(d, separator="__", prefix="", _output_ref=None) -> dict:
-    output = dict() if _output_ref is None else _output_ref
+    output = {} if _output_ref is None else _output_ref
     for k, v in d.items():
         if isinstance(v, dict):
             flatten_dict(

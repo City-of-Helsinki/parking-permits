@@ -188,7 +188,7 @@ class TalpaOrderManager:
         total_pricing = Pricing()
 
         for permit in sorted(
-            set([item.permit for item in order_items]),
+            {item.permit for item in order_items},
             key=lambda p: p.is_secondary_vehicle,
         ):
             order_items_of_single_permit = []

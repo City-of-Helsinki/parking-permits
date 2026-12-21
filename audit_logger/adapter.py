@@ -40,7 +40,7 @@ class AuditLoggerAdapter(logging.LoggerAdapter):
 
     def __init__(self, logger, extra, autolog_config: dict = None):
         super().__init__(logger, extra)
-        self.autolog_config = autolog_config or dict()
+        self.autolog_config = autolog_config or {}
 
     def autolog(
         self,
