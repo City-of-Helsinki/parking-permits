@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 
@@ -134,7 +135,7 @@ def search_address(search_text):
 def parse_feature(feature):
     properties = feature.get("properties", {})
     geometry = feature.get("geometry", {})
-    location = GEOSGeometry(str(geometry))
+    location = GEOSGeometry(json.dumps(geometry))
     try:
         zone = ParkingZone.objects.get_for_location(location)
     except ParkingZone.DoesNotExist:
@@ -193,7 +194,7 @@ def get_address_details(street_name, street_number):
         for feature in features
         if feature.get("geometry").get("type") == "Point"
     )
-    location = GEOSGeometry(str(address_feature.get("geometry")))
+    location = GEOSGeometry(json.dumps(address_feature.get("geometry")))
     return {
         "location": location,
     }
