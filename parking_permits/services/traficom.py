@@ -231,7 +231,8 @@ class TraficomVehicleDetailsSynchronizer:
         vehicle.users.set(vehicle_users)
         return vehicle
 
-    def _resolve_vehicle_class(self, vehicle_class, power):
+    @staticmethod
+    def _resolve_vehicle_class(vehicle_class, power):
         if not vehicle_class.startswith("L3") or vehicle_class in VehicleClass:
             # Not L3 -classed motorcycle or already has accurate classification
             return vehicle_class
@@ -258,7 +259,8 @@ class TraficomVehicleDetailsSynchronizer:
         vehicle_power_type = vehicle_basic_info.find("tekninen-tieto/kayttovoima")
         return vehicle_power_type
 
-    def _get_user_ssns(self, owners_et):
+    @staticmethod
+    def _get_user_ssns(owners_et):
         user_ssns = [
             (
                 owner_et.find("omistajanTunnus").text
@@ -318,7 +320,8 @@ class TraficomVehicleDetailsSynchronizer:
             )
         return weight
 
-    def _get_new_registration_number(self, registration_number_et):
+    @staticmethod
+    def _get_new_registration_number(registration_number_et):
         # "new" as in inferred from the response data instead of referring to the
         # registration number used in the API-call.
         if registration_number_et is not None and registration_number_et.text:
@@ -426,7 +429,8 @@ class Traficom:
             "issue_date": driving_licence_et.find("ajokortinMyontamisPvm").text,
         }
 
-    def _fetch_vehicle_from_db(self, registration_number):
+    @staticmethod
+    def _fetch_vehicle_from_db(registration_number):
         try:
             return Vehicle.objects.get(registration_number=registration_number)
         except Vehicle.DoesNotExist:
@@ -438,7 +442,8 @@ class Traficom:
                 % {"registration_number": registration_number}
             )
 
-    def _fetch_driving_licence_details_from_db(self, hetu):
+    @staticmethod
+    def _fetch_driving_licence_details_from_db(hetu):
         licence = DrivingLicence.objects.filter(
             customer__national_id_number=hetu
         ).first()
@@ -449,14 +454,16 @@ class Traficom:
             "driving_classes": licence.driving_classes.all(),
         }
 
-    def _bypass_traficom(self, permit=None):
+    @staticmethod
+    def _bypass_traficom(permit=None):
         if settings.TRAFICOM_MOCK:
             return True
         if permit and permit.bypass_traficom_validation:
             return True
         return False
 
-    def _build_payload(self, *, query_type, query_payload):
+    @staticmethod
+    def _build_payload(*, query_type, query_payload):
         payload = f"""
         <kehys xsi:noNamespaceSchemaLocation="schema.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
            <yleinen>
@@ -485,8 +492,8 @@ class Traficom:
         """
         return payload
 
+    @staticmethod
     def _request(
-        self,
         url: str,
         *,
         payload: str,
