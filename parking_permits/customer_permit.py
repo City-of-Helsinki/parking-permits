@@ -370,7 +370,7 @@ class CustomerPermit:
             )
 
         if "consent_low_emission_accepted" in keys:
-            permit, is_primary = self._get_permit(permit_id)
+            permit, _primary_vehicle = self._get_permit(permit_id)
             permit.vehicle.consent_low_emission_accepted = data.get(
                 "consent_low_emission_accepted", False
             )
@@ -582,7 +582,7 @@ class CustomerPermit:
         # the zone id from it should be used as he can have multiple permit for
         # multiple zone.
         if count:
-            primary, secondary = self._get_primary_and_secondary_permit()
+            primary, _secondary = self._get_primary_and_secondary_permit()
             if primary.address_id != address_id and primary.status != DRAFT:
                 raise InvalidUserAddressError(
                     _("You can buy permit only for address %(primary_address)s.")
