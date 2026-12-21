@@ -540,7 +540,8 @@ class CustomerPermit:
 
         return permit
 
-    def _calculate_prices(self, permit, product_with_qty):
+    @staticmethod
+    def _calculate_prices(permit, product_with_qty):
         product = product_with_qty[0]
         quantity = product_with_qty[1]
 
@@ -648,7 +649,8 @@ class CustomerPermit:
     # Start time will be next day by default if the type is immediately
     # but if the start type is FROM then the start time can not be
     # now or in the past also it can not be more than two weeks in future.
-    def _get_start_type_and_start_time(self, data):
+    @staticmethod
+    def _get_start_type_and_start_time(data):
         start_time = data.get("start_time", None)
         is_start_time = bool(start_time)
 
@@ -680,7 +682,8 @@ class CustomerPermit:
             "end_time": get_end_time(start_time, diff_months=month_count),
         }
 
-    def _get_month_count_for_primary_permit(self, contract_type, month_count):
+    @staticmethod
+    def _get_month_count_for_primary_permit(contract_type, month_count):
         if contract_type == OPEN_ENDED:
             return 1
         if month_count > 12:

@@ -199,7 +199,8 @@ class DataExporter:
         self.data_type = data_type
         self.queryset = queryset
 
-    def get_metadata(self):
+    @staticmethod
+    def get_metadata():
         return {
             "metadata": {
                 "copyright": {

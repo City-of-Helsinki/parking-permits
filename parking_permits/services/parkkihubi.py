@@ -106,7 +106,8 @@ class Parkkihubi:
 
         self.handle_response(response, 200, "update")
 
-    def get_headers(self) -> dict[str, str]:
+    @staticmethod
+    def get_headers() -> dict[str, str]:
         return {
             "Authorization": f"ApiKey {settings.PARKKIHUBI_TOKEN}",
             "Content-Type": "application/json",
