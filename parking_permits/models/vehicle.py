@@ -111,7 +111,7 @@ class Vehicle(TimestampedModelMixin):
         return f"{_('Vehicle')}: {str(self)}"
 
     def __str__(self):
-        vehicle_str = f"{self.registration_number}" or ""
+        vehicle_str = self.registration_number
         if self.manufacturer:
             vehicle_str += f" ({self.manufacturer}"
             if self.model:
