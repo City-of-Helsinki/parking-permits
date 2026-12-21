@@ -24,7 +24,7 @@ from .parking_zone import ParkingZone
 logger = logging.getLogger("db")
 
 
-SECONDARY_VEHICLE_INCREASE_RATE = Decimal(0.5)
+SECONDARY_VEHICLE_INCREASE_RATE = Decimal("0.5")
 
 
 class ProductType(models.TextChoices):
