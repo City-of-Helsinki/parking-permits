@@ -64,7 +64,7 @@ def get_wfs_result(street_name="", street_number_token=""):
             .get("ows:Exception", dict())
             .get("ows:ExceptionText", "Unknown Error")
         )
-        raise Exception(error_message)
+        raise requests.HTTPError(error_message, response=response)
 
     result = response.json()
 
@@ -110,7 +110,7 @@ def search_address(search_text):
             .get("ows:Exception", dict())
             .get("ows:ExceptionText", "Unknown Error")
         )
-        raise Exception(error_message)
+        raise requests.HTTPError(error_message, response=response)
 
     result = response.json()
 

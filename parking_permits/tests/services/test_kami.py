@@ -1,9 +1,39 @@
-import pytest
+from unittest.mock import Mock, patch
 
-from parking_permits.services.kami import parse_street_data
+import pytest
+import requests
+
+from parking_permits.services.kami import (
+    get_wfs_result,
+    parse_street_data,
+    search_address,
+)
 
 
 class TestKamiService:
+    @pytest.mark.parametrize(
+        "function, args",
+        [
+            (get_wfs_result, ()),
+            (search_address, ("Mannerheimintie",)),
+        ],
+    )
+    def test_non_success_response_raises_http_error(self, function, args):
+        response = Mock(
+            status_code=500,
+            content=(
+                b"<ows:ExceptionReport><ows:Exception>"
+                b"<ows:ExceptionText>KAMI unavailable</ows:ExceptionText>"
+                b"</ows:Exception></ows:ExceptionReport>"
+            ),
+        )
+
+        with patch("parking_permits.services.kami.requests.get", return_value=response):
+            with pytest.raises(requests.HTTPError, match="KAMI unavailable") as exc:
+                function(*args)
+
+        assert exc.value.response is response
+
     @pytest.mark.parametrize(
         "street_address, street_name, street_number, apartment",
         [
