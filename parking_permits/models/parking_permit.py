@@ -603,6 +603,9 @@ class ParkingPermit(SerializableMixin, TimestampedModelMixin):
         ]
         if not self.address and not customer_addresses:
             return False
+        # permit address is deliberately omitted for customers with a security ban
+        if not self.address and self.customer.address_security_ban:
+            return False
         # check if the permit address still belongs to the customer
         return self.address not in customer_addresses
 
