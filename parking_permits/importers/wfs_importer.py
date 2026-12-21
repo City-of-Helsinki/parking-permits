@@ -1,4 +1,5 @@
 import abc
+import json
 import logging
 
 import requests
@@ -44,4 +45,4 @@ class WfsImporter(metaclass=abc.ABCMeta):
         pass
 
     def convert_to_geosgeometry(self, geometry):
-        return GEOSGeometry(str(geometry))
+        return GEOSGeometry(json.dumps(geometry))
