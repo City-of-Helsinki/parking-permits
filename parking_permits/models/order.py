@@ -576,8 +576,8 @@ class Order(SerializableMixin, TimestampedModelMixin, UserStampedModelMixin):
                 OrderValidator.validate_order(
                     self.talpa_order_id, self.customer.user.uuid
                 )
-            except OrderValidationError as e:
-                logger.error(f"Order validation failed. Error = {e}")
+            except OrderValidationError:
+                logger.exception("Order validation failed.")
                 return False
             # Try to cancel order from Talpa as well
             if cancel_from_talpa:
