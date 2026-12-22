@@ -394,69 +394,7 @@ class CustomerPermit:
                 )
 
         if {"start_type", "start_time", "contract_type", "month_count"} & keys:
-            Customer.objects.select_for_update(no_key=True).get(pk=self.customer.pk)
-            targets = (
-                [self._get_permit(permit_id)[0]]
-                if permit_id
-                else list(
-                    self.customer_permit_query.filter(status__in=[DRAFT, PRELIMINARY])
-                )
-            )
-            if {"contract_type", "month_count"} & keys and not data.get(
-                "contract_type"
-            ):
-                raise InvalidContractTypeError(_("Contract type is required"))
-            start_changes = (
-                self._get_start_type_and_start_time(data)
-                if "start_type" in keys or "start_time" in keys
-                else {}
-            )
-            candidates = []
-            for permit in targets:
-                if permit.status not in [DRAFT, PRELIMINARY]:
-                    raise NonDraftPermitUpdateError(
-                        _("This is not a draft permit and can not be edited")
-                    )
-                candidate = copy(permit)
-                changes = dict(fields_to_update)
-                changes.update(start_changes)
-                contract_type = data.get("contract_type", permit.contract_type)
-                # A new date starts a fresh duration selection. Keep an explicit
-                # duration for callers submitting the entire period together.
-                month_count = data.get(
-                    "month_count", 1 if start_changes else permit.month_count
-                )
-                if candidate.primary_vehicle:
-                    month_count = self._get_month_count_for_primary_permit(
-                        contract_type, month_count
-                    )
-                elif contract_type == OPEN_ENDED:
-                    month_count = 1
-                changes.update(contract_type=contract_type, month_count=month_count)
-                for key, value in changes.items():
-                    setattr(candidate, key, value)
-                changes["end_time"] = get_end_time(candidate.start_time, month_count)
-                candidate.end_time = changes["end_time"]
-                candidates.append((permit, candidate, changes))
-
-            pair = {p.pk: p for p in self.customer_permit_query.all()}
-            pair.update({candidate.pk: candidate for _, candidate, _ in candidates})
-            if len({p.contract_type for p in pair.values()}) > 1:
-                raise InvalidContractTypeError(CONTRACT_TYPE_MISMATCH)
-            primary = next((p for p in pair.values() if p.primary_vehicle), None)
-            for _original, candidate, changes in candidates:
-                if not candidate.primary_vehicle:
-                    candidate.end_time = get_secondary_end_time(
-                        candidate.start_time, candidate.month_count, primary
-                    )
-                    changes["end_time"] = candidate.end_time
-            for candidate in pair.values():
-                if not candidate.primary_vehicle:
-                    candidate.validate_purchase(primary)
-            return [
-                self._update_permit(permit, changes)
-                for permit, _, changes in candidates
-            ]
+            return self._update_permit_period(data, permit_id, fields_to_update, keys)
 
         return self._update_fields_to_all_draft(fields_to_update)
 
@@ -516,6 +454,81 @@ class CustomerPermit:
             )
         else:
             return customer.other_address_apartment, customer.other_address_apartment_sv
+
+    def _update_permit_period(self, data, permit_id, fields_to_update, keys):
+        Customer.objects.select_for_update(no_key=True).get(pk=self.customer.pk)
+        targets = (
+            [self._get_permit(permit_id)[0]]
+            if permit_id
+            else list(
+                self.customer_permit_query.filter(status__in=[DRAFT, PRELIMINARY])
+            )
+        )
+        if {"contract_type", "month_count"} & keys and not data.get("contract_type"):
+            raise InvalidContractTypeError(_("Contract type is required"))
+        start_changes = (
+            self._get_start_type_and_start_time(data)
+            if "start_type" in keys or "start_time" in keys
+            else {}
+        )
+        candidates = [
+            self._build_permit_period_candidate(
+                permit, data, fields_to_update, start_changes
+            )
+            for permit in targets
+        ]
+        candidates = self._validate_permit_period_candidates(candidates)
+        return [
+            self._update_permit(permit, changes) for permit, _, changes in candidates
+        ]
+
+    def _build_permit_period_candidate(
+        self, permit, data, fields_to_update, start_changes
+    ):
+        if permit.status not in [DRAFT, PRELIMINARY]:
+            raise NonDraftPermitUpdateError(
+                _("This is not a draft permit and can not be edited")
+            )
+        candidate = copy(permit)
+        changes = dict(fields_to_update)
+        changes.update(start_changes)
+        contract_type = data.get("contract_type", permit.contract_type)
+        # A new date starts a fresh duration selection. Keep an explicit
+        # duration for callers submitting the entire period together.
+        month_count = data.get(
+            "month_count", 1 if start_changes else permit.month_count
+        )
+        if candidate.primary_vehicle:
+            month_count = self._get_month_count_for_primary_permit(
+                contract_type, month_count
+            )
+        elif contract_type == OPEN_ENDED:
+            month_count = 1
+        changes.update(contract_type=contract_type, month_count=month_count)
+        for key, value in changes.items():
+            setattr(candidate, key, value)
+        changes["end_time"] = get_end_time(candidate.start_time, month_count)
+        candidate.end_time = changes["end_time"]
+        return permit, candidate, changes
+
+    def _validate_permit_period_candidates(self, candidates):
+        pair = {permit.pk: permit for permit in self.customer_permit_query.all()}
+        pair.update({candidate.pk: candidate for _, candidate, _ in candidates})
+        if len({permit.contract_type for permit in pair.values()}) > 1:
+            raise InvalidContractTypeError(CONTRACT_TYPE_MISMATCH)
+        primary = next(
+            (permit for permit in pair.values() if permit.primary_vehicle), None
+        )
+        for _original, candidate, changes in candidates:
+            if not candidate.primary_vehicle:
+                candidate.end_time = get_secondary_end_time(
+                    candidate.start_time, candidate.month_count, primary
+                )
+                changes["end_time"] = candidate.end_time
+        for candidate in pair.values():
+            if not candidate.primary_vehicle:
+                candidate.validate_purchase(primary)
+        return candidates
 
     def _update_fields_to_all_draft(self, data):
         permits = self.customer_permit_query.filter(
