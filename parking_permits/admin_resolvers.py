@@ -481,6 +481,111 @@ def resolve_address_search(obj, info, search_input):
     return kami.search_address(search_text=search_input)
 
 
+def _get_resident_permit_end_time(
+    start_time, month_count, active_permits, active_permits_count
+):
+    end_time = get_end_time(start_time, month_count)
+    if active_permits_count > 0:
+        primary = active_permits.get(primary_vehicle=True)
+        end_time = get_secondary_end_time(start_time, month_count, primary)
+        ParkingPermit(
+            primary_vehicle=False,
+            start_time=start_time,
+            end_time=end_time,
+            month_count=month_count,
+            contract_type=ContractType.FIXED_PERIOD,
+        ).validate_purchase(primary)
+    return end_time
+
+
+def _validate_resident_permit_address(permit, active_permit):
+    address_info = permit.get("address", None)
+    if address_info:
+        street_name = address_info["street_name"]
+        street_number = address_info["street_number"]
+        active_permit_address = active_permit.address
+        if street_name != active_permit_address.street_name or extract_street_number(
+            street_number
+        ) != extract_street_number(active_permit_address.street_number):
+            raise CreatePermitError(
+                _(
+                    "Cannot create permit. User already has a valid "
+                    "existing permit in other address %(address)s."
+                )
+                % {"address": str(active_permit_address)}
+            )
+
+
+def _validate_resident_permit_zone(parking_zone, active_permit):
+    active_parking_zone = active_permit.parking_zone
+    if parking_zone != active_parking_zone:
+        raise CreatePermitError(
+            _(
+                "Cannot create permit. User already has a valid "
+                "existing permit in zone %(parking_zone)s."
+            )
+            % {"parking_zone": active_parking_zone.name}
+        )
+
+
+def _get_resident_permit_status(permit):
+    permit_status = permit.get("status")
+    if permit_status not in [
+        ParkingPermitStatus.DRAFT,
+        ParkingPermitStatus.PRELIMINARY,
+        ParkingPermitStatus.VALID,
+    ]:
+        permit_status = ParkingPermitStatus.VALID
+    return permit_status
+
+
+def _get_existing_resident_draft_permit_id(customer, permit_id, registration_number):
+    draft_permits = customer.permits.fixed_period().filter(
+        vehicle__registration_number=registration_number,
+        status__in=[ParkingPermitStatus.DRAFT, ParkingPermitStatus.PRELIMINARY],
+    )
+    if draft_permits.exists():
+        permit_id = draft_permits.first().id
+    return permit_id
+
+
+def _handle_created_resident_permit(
+    parking_permit, permit_created, permit_status, request
+):
+    if (
+        permit_status == ParkingPermitStatus.DRAFT
+        or permit_status == ParkingPermitStatus.PRELIMINARY
+    ):
+        if permit_created:
+            ParkingPermitEventFactory.make_create_draft_permit_event(
+                parking_permit, created_by=request.user
+            )
+        else:
+            ParkingPermitEventFactory.make_update_draft_permit_event(
+                parking_permit, created_by=request.user
+            )
+
+    # when creating from Admin UI and permit status is valid,
+    # it's considered the payment is completed
+    # and the order status should be confirmed
+    if permit_status == ParkingPermitStatus.VALID:
+        ParkingPermitEventFactory.make_create_permit_event(
+            parking_permit, created_by=request.user
+        )
+        Order.objects.create_for_permits(
+            [parking_permit], status=OrderStatus.CONFIRMED, user=request.user
+        )
+        sync_with_parkkihubi(parking_permit)
+        send_permit_email(PermitEmailType.CREATED, parking_permit)
+        if (
+            parking_permit.consent_low_emission_accepted
+            and parking_permit.vehicle.is_low_emission
+        ):
+            send_vehicle_low_emission_discount_email(
+                PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED, parking_permit
+            )
+
+
 @mutation.field("createResidentPermit")
 @is_customer_service
 @audit_logger.autolog(
@@ -537,38 +642,14 @@ def resolve_create_resident_permit(obj, info, permit, audit_msg: AuditMsg = None
 
     start_time = isoparse(permit["start_time"])
     month_count = permit["month_count"]
-    end_time = get_end_time(start_time, month_count)
-    if active_permits_count > 0:
-        primary = active_permits.get(primary_vehicle=True)
-        end_time = get_secondary_end_time(start_time, month_count, primary)
-        ParkingPermit(
-            primary_vehicle=False,
-            start_time=start_time,
-            end_time=end_time,
-            month_count=month_count,
-            contract_type=ContractType.FIXED_PERIOD,
-        ).validate_purchase(primary)
+    end_time = _get_resident_permit_end_time(
+        start_time, month_count, active_permits, active_permits_count
+    )
 
     vehicle = update_or_create_vehicle(vehicle_info)
 
     if active_permits_count == 1:
-        address_info = permit.get("address", None)
-        if address_info:
-            street_name = address_info["street_name"]
-            street_number = address_info["street_number"]
-            active_permit_address = active_permits[0].address
-            if (
-                street_name != active_permit_address.street_name
-                or extract_street_number(street_number)
-                != extract_street_number(active_permit_address.street_number)
-            ):
-                raise CreatePermitError(
-                    _(
-                        "Cannot create permit. User already has a valid "
-                        "existing permit in other address %(address)s."
-                    )
-                    % {"address": str(active_permit_address)}
-                )
+        _validate_resident_permit_address(permit, active_permits[0])
 
     permit_address = update_or_create_address(permit.get("address", None))
     if not security_ban:
@@ -576,32 +657,15 @@ def resolve_create_resident_permit(obj, info, permit, audit_msg: AuditMsg = None
 
     parking_zone = ParkingZone.objects.get(name=permit["zone"])
     if active_permits_count == 1:
-        active_parking_zone = active_permits[0].parking_zone
-        if parking_zone != active_parking_zone:
-            raise CreatePermitError(
-                _(
-                    "Cannot create permit. User already has a valid "
-                    "existing permit in zone %(parking_zone)s."
-                )
-                % {"parking_zone": active_parking_zone.name}
-            )
+        _validate_resident_permit_zone(parking_zone, active_permits[0])
 
-    permit_status = permit.get("status")
-    if permit_status not in [
-        ParkingPermitStatus.DRAFT,
-        ParkingPermitStatus.PRELIMINARY,
-        ParkingPermitStatus.VALID,
-    ]:
-        permit_status = ParkingPermitStatus.VALID
+    permit_status = _get_resident_permit_status(permit)
 
     permit_id = permit.get("id")
     # always update existing draft permit if it exists for the given vehicle
-    draft_permits = customer.permits.fixed_period().filter(
-        vehicle__registration_number=registration_number,
-        status__in=[ParkingPermitStatus.DRAFT, ParkingPermitStatus.PRELIMINARY],
+    permit_id = _get_existing_resident_draft_permit_id(
+        customer, permit_id, registration_number
     )
-    if draft_permits.exists():
-        permit_id = draft_permits.first().id
 
     primary_vehicle = active_permits_count == 0
     # only create a new permit when it doesn't exist
@@ -629,38 +693,9 @@ def resolve_create_resident_permit(obj, info, permit, audit_msg: AuditMsg = None
 
     audit_msg.target = parking_permit
     request = info.context["request"]
-    if (
-        permit_status == ParkingPermitStatus.DRAFT
-        or permit_status == ParkingPermitStatus.PRELIMINARY
-    ):
-        if permit_created:
-            ParkingPermitEventFactory.make_create_draft_permit_event(
-                parking_permit, created_by=request.user
-            )
-        else:
-            ParkingPermitEventFactory.make_update_draft_permit_event(
-                parking_permit, created_by=request.user
-            )
-
-    # when creating from Admin UI and permit status is valid,
-    # it's considered the payment is completed
-    # and the order status should be confirmed
-    if permit_status == ParkingPermitStatus.VALID:
-        ParkingPermitEventFactory.make_create_permit_event(
-            parking_permit, created_by=request.user
-        )
-        Order.objects.create_for_permits(
-            [parking_permit], status=OrderStatus.CONFIRMED, user=request.user
-        )
-        sync_with_parkkihubi(parking_permit)
-        send_permit_email(PermitEmailType.CREATED, parking_permit)
-        if (
-            parking_permit.consent_low_emission_accepted
-            and parking_permit.vehicle.is_low_emission
-        ):
-            send_vehicle_low_emission_discount_email(
-                PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED, parking_permit
-            )
+    _handle_created_resident_permit(
+        parking_permit, permit_created, permit_status, request
+    )
 
     return {"success": True, "permit": parking_permit}
 
@@ -769,29 +804,15 @@ def resident_price_changes(permit, zone, is_low_emission):
     }
 
 
-@mutation.field("updateResidentPermit")
-@is_customer_service
-@audit_logger.autolog(
-    AuditMsg(
-        "Admin updated resident permit.",
-        operation=audit.Operation.UPDATE,
-    ),
-    add_kwarg=True,
-)
-@transaction.atomic
-def resolve_update_resident_permit(
-    obj, info, permit_id, permit_info, iban=None, audit_msg: AuditMsg = None
-):
+def _get_resident_permit_for_update(permit_id):
     try:
         permit = ParkingPermit.objects.get(id=permit_id)
     except ParkingPermit.DoesNotExist:
         raise ObjectNotFoundError(PARKING_PERMIT_NOT_FOUND)
+    return permit
 
-    request = info.context["request"]
-    audit_msg.target = permit
-    customer_info = permit_info["customer"]
-    security_ban = customer_info.get("address_security_ban", False)
 
+def _validate_resident_permit_update(permit, customer_info, permit_info):
     national_id_number = customer_info["national_id_number"]
     if not national_id_number:
         raise UpdatePermitError(
@@ -810,7 +831,10 @@ def resolve_update_resident_permit(
         raise UpdatePermitError(
             _("Vehicle registration number is mandatory for the permit")
         )
+    return registration_number, vehicle_info
 
+
+def _lock_resident_permit_update(permit, permit_id, registration_number):
     Customer.objects.select_for_update(no_key=True).get(pk=permit.customer_id)
     if permit.has_conflicting_contract_type():
         raise UpdatePermitError(CONTRACT_TYPE_MISMATCH)
@@ -828,8 +852,19 @@ def resolve_update_resident_permit(
         raise UpdatePermitError(
             _("User already has a valid other permit for the given vehicle.")
         )
+    return permit, active_permits
 
+
+def _prepare_resident_permit_update(
+    permit,
+    permit_info,
+    customer_info,
+    security_ban,
+    active_permits,
+    registration_number,
+):
     vehicle_changed = False
+    previous_permit = None
     previous_vehicle_registration_number = permit.vehicle.registration_number
     if registration_number != previous_vehicle_registration_number:
         previous_permit = deepcopy(permit)
@@ -866,6 +901,19 @@ def resolve_update_resident_permit(
         permit.address_changed_date = None
         permit.save()
 
+    return (
+        vehicle_changed,
+        previous_permit,
+        address_changed,
+        permit_address,
+        new_zone,
+        zone_changed,
+    )
+
+
+def _update_resident_permit_vehicle_and_prices(
+    permit, vehicle_info, permit_info, vehicle_changed, new_zone, zone_changed
+):
     price_changes = {}
     previous_low_emission = permit.vehicle.is_low_emission
     vehicle = update_or_create_vehicle(vehicle_info)
@@ -882,10 +930,16 @@ def resolve_update_resident_permit(
     ):
         raise UpdatePermitError(_("Permit is not valid for a price change"))
     customer_total_price_change = price_change_total(price_changes)
-    customer = update_or_create_customer(customer_info)
+    return vehicle, price_changes, customer_total_price_change
 
-    bypass_traficom_validation = permit_info.get("bypass_traficom_validation", False)
 
+def _save_resident_permit_update_fields(
+    active_permits,
+    new_zone,
+    permit_address,
+    security_ban,
+    bypass_traficom_validation,
+):
     # Update permit address and zone for all active permits
     for permit in active_permits:
         permit.parking_zone = new_zone
@@ -893,6 +947,8 @@ def resolve_update_resident_permit(
         permit.bypass_traficom_validation = bypass_traficom_validation
         permit.save()
 
+
+def _record_resident_permit_update(permit_id, customer, vehicle, permit_info, request):
     # get updated permit info
     permit = ParkingPermit.objects.get(id=permit_id)
 
@@ -921,7 +977,19 @@ def resolve_update_resident_permit(
     )
     # get updated permit info
     permit = ParkingPermit.objects.get(id=permit_id)
+    return permit
 
+
+def _apply_resident_permit_price_change(
+    permit,
+    customer,
+    customer_total_price_change,
+    price_changes,
+    zone_changed,
+    request,
+    iban,
+    permit_id,
+):
     if customer_total_price_change > 0:
         logger.info(f"Creating renewal order for permit: {permit.id}")
         new_order = Order.objects.create_renewal_order(
@@ -940,8 +1008,10 @@ def resolve_update_resident_permit(
             f"Refund for prepaid permit update: {permit_id}",
         )
 
-    sync_with_parkkihubi(permit)
 
+def _send_resident_permit_update_notifications(
+    permit, active_permits, address_changed, vehicle_changed, previous_permit
+):
     if address_changed:
         for active_permit in active_permits.all():
             send_permit_email(PermitEmailType.UPDATED, active_permit)
@@ -958,6 +1028,84 @@ def resolve_update_resident_permit(
             send_vehicle_low_emission_discount_email(
                 PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED, permit
             )
+
+
+@mutation.field("updateResidentPermit")
+@is_customer_service
+@audit_logger.autolog(
+    AuditMsg(
+        "Admin updated resident permit.",
+        operation=audit.Operation.UPDATE,
+    ),
+    add_kwarg=True,
+)
+@transaction.atomic
+def resolve_update_resident_permit(
+    obj, info, permit_id, permit_info, iban=None, audit_msg: AuditMsg = None
+):
+    permit = _get_resident_permit_for_update(permit_id)
+    request = info.context["request"]
+    audit_msg.target = permit
+    customer_info = permit_info["customer"]
+    security_ban = customer_info.get("address_security_ban", False)
+    registration_number, vehicle_info = _validate_resident_permit_update(
+        permit, customer_info, permit_info
+    )
+    permit, active_permits = _lock_resident_permit_update(
+        permit, permit_id, registration_number
+    )
+    (
+        vehicle_changed,
+        previous_permit,
+        address_changed,
+        permit_address,
+        new_zone,
+        zone_changed,
+    ) = _prepare_resident_permit_update(
+        permit,
+        permit_info,
+        customer_info,
+        security_ban,
+        active_permits,
+        registration_number,
+    )
+
+    vehicle, price_changes, customer_total_price_change = (
+        _update_resident_permit_vehicle_and_prices(
+            permit,
+            vehicle_info,
+            permit_info,
+            vehicle_changed,
+            new_zone,
+            zone_changed,
+        )
+    )
+    customer = update_or_create_customer(customer_info)
+    bypass_traficom_validation = permit_info.get("bypass_traficom_validation", False)
+    _save_resident_permit_update_fields(
+        active_permits,
+        new_zone,
+        permit_address,
+        security_ban,
+        bypass_traficom_validation,
+    )
+    permit = _record_resident_permit_update(
+        permit_id, customer, vehicle, permit_info, request
+    )
+    _apply_resident_permit_price_change(
+        permit,
+        customer,
+        customer_total_price_change,
+        price_changes,
+        zone_changed,
+        request,
+        iban,
+        permit_id,
+    )
+    sync_with_parkkihubi(permit)
+    _send_resident_permit_update_notifications(
+        permit, active_permits, address_changed, vehicle_changed, previous_permit
+    )
     return {"success": True}
 
 
