@@ -511,6 +511,158 @@ class PaymentView(TalpaWebhookView):
                 ),
             )
 
+    @staticmethod
+    def _lock_affected_permits(order):
+        permit_ids = set(order.permits.values_list("pk", flat=True))
+        permit_ids.update(
+            order.get_pending_permit_extension_requests().values_list(
+                "permit_id", flat=True
+            )
+        )
+        list(
+            ParkingPermit.objects.select_for_update()
+            .filter(pk__in=permit_ids)
+            .order_by("pk")
+        )
+
+    @staticmethod
+    def _validate_paid_order(order, pending_extensions):
+        for extension in pending_extensions:
+            extension.permit.validate_extension(extension.month_count)
+        if order.type == OrderType.CREATED:
+            for permit in order.permits.exclude(status=ParkingPermitStatus.VALID):
+                permit.validate_purchase()
+        if order.type == OrderType.SUBSCRIPTION_RENEWED:
+            PaymentView._validate_subscription_renewal(order)
+
+    @staticmethod
+    def _validate_or_reconcile_paid_order(order, pending_extensions):
+        try:
+            PaymentView._validate_paid_order(order, pending_extensions)
+        except ParkingPermitValidationError as exc:
+            logger.error(
+                "Paid order requires reconciliation: order %s: %s",
+                order.pk,
+                exc,
+            )
+            PaymentView._reconcile_invalid_paid_order(order, pending_extensions, exc)
+            order.payment_processed_at = tz.now()
+            order.save(update_fields=["payment_processed_at"])
+            return bad_request_response(str(exc))
+        return None
+
+    @staticmethod
+    def _send_low_emission_discount_email(permit, email_type):
+        if permit.consent_low_emission_accepted and permit.vehicle.is_low_emission:
+            send_vehicle_low_emission_discount_email(email_type, permit)
+
+    @staticmethod
+    def _process_renewed_permit(permit):
+        permit.renew_open_ended_permit()
+        send_permit_email(PermitEmailType.UPDATED, permit)
+        logger.info(
+            f"Permit {permit.pk} renewed, new permit validity period is:"
+            f" {permit.start_time} - {permit.end_time}"
+        )
+
+    @staticmethod
+    def _process_vehicle_changed_permit(permit):
+        PaymentView._send_low_emission_discount_email(
+            permit, PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_DEACTIVATED
+        )
+        if permit.next_vehicle:
+            permit.vehicle = permit.next_vehicle
+            permit.next_vehicle = None
+            permit.save()
+            send_permit_email(PermitEmailType.UPDATED, permit)
+        logger.info(
+            f"Permit {permit.pk} vehicle changed to vehicle_id={permit.vehicle.pk}"
+        )
+
+    @staticmethod
+    def _process_address_changed_permit(permit):
+        PaymentView._send_low_emission_discount_email(
+            permit, PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_DEACTIVATED
+        )
+        permit.parking_zone = permit.next_parking_zone
+        permit.next_parking_zone = None
+        permit.address = permit.next_address
+        permit.next_address = None
+        permit.save()
+        send_permit_email(PermitEmailType.UPDATED, permit)
+        logger.info(
+            f"Permit {permit.pk} address changed to address_id={permit.address.pk}"
+        )
+
+    @staticmethod
+    def _process_created_permit(permit):
+        permit.save()
+        send_permit_email(PermitEmailType.CREATED, permit)
+        logger.info(f"Permit {permit.pk} created")
+
+    @staticmethod
+    def _process_paid_order_permit(order, permit):
+        contract_type = permit.contract_type
+        permit.status = ParkingPermitStatus.VALID
+
+        if order.type == OrderType.SUBSCRIPTION_RENEWED:
+            PaymentView._process_renewed_permit(permit)
+        if order.type == OrderType.VEHICLE_CHANGED:
+            PaymentView._process_vehicle_changed_permit(permit)
+        if order.type == OrderType.ADDRESS_CHANGED:
+            PaymentView._process_address_changed_permit(permit)
+        if order.type == OrderType.CREATED:
+            PaymentView._process_created_permit(permit)
+
+        PaymentView._send_low_emission_discount_email(
+            permit, PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED
+        )
+        sync_with_parkkihubi(permit)
+        return contract_type
+
+    @staticmethod
+    def _complete_paid_order(order, talpa_order_id):
+        order.status = OrderStatus.CONFIRMED
+        order.payment_type = OrderPaymentType.ONLINE_PAYMENT
+        order.paid_time = tz.now()
+        order.save()
+
+        order.process_order_extension_requests()
+
+        contract_type = ""
+        for permit in order.permits.all():
+            contract_type = PaymentView._process_paid_order_permit(order, permit)
+        logger.info(
+            f"{order} with talpa_order_id: {talpa_order_id} is confirmed \
+                    and order permits are set to VALID. "
+            f"Permit contract type is {contract_type}"
+        )
+        order.payment_processed_at = tz.now()
+        order.save(update_fields=["payment_processed_at"])
+        return Response({"message": "Payment received"}, status=200)
+
+    @staticmethod
+    def _handle_paid_event(order, talpa_order_id):
+        if order.payment_processed_at is not None:
+            return Response({"message": "Payment already processed"}, status=200)
+
+        # Different orders can affect the same permit. Lock all affected
+        # permits in the same order, including extension-only purchases.
+        PaymentView._lock_affected_permits(order)
+        logger.info(
+            f"Payment paid event received for order: {talpa_order_id}. "
+            f"Processing payment ..."
+        )
+        # A primary permit may have changed while checkout was open. Do not
+        # apply a purchase or extension that is now invalid.
+        pending_extensions = order.get_pending_permit_extension_requests()
+        validation_response = PaymentView._validate_or_reconcile_paid_order(
+            order, pending_extensions
+        )
+        if validation_response is not None:
+            return validation_response
+        return PaymentView._complete_paid_order(order, talpa_order_id)
+
     @swagger_auto_schema(
         operation_description="Process payment notifications.",
         request_body=PaymentSerializer,
@@ -535,135 +687,9 @@ class PaymentView(TalpaWebhookView):
             return not_found_response(f"Order {talpa_order_id} does not exist")
 
         if event_type == "PAYMENT_PAID":
-            if order.payment_processed_at is not None:
-                return Response({"message": "Payment already processed"}, status=200)
-
-            # Different orders can affect the same permit. Lock all affected
-            # permits in the same order, including extension-only purchases.
-            permit_ids = set(order.permits.values_list("pk", flat=True))
-            permit_ids.update(
-                order.get_pending_permit_extension_requests().values_list(
-                    "permit_id", flat=True
-                )
-            )
-            list(
-                ParkingPermit.objects.select_for_update()
-                .filter(pk__in=permit_ids)
-                .order_by("pk")
-            )
-            logger.info(
-                f"Payment paid event received for order: {talpa_order_id}. "
-                f"Processing payment ..."
-            )
-            # A primary permit may have changed while checkout was open. Do not
-            # apply a purchase or extension that is now invalid; record the
-            # payment and open a refund for customer service to reconcile.
-            pending_extensions = order.get_pending_permit_extension_requests()
-            try:
-                for extension in pending_extensions:
-                    extension.permit.validate_extension(extension.month_count)
-                if order.type == OrderType.CREATED:
-                    for permit in order.permits.exclude(
-                        status=ParkingPermitStatus.VALID
-                    ):
-                        permit.validate_purchase()
-                if order.type == OrderType.SUBSCRIPTION_RENEWED:
-                    self._validate_subscription_renewal(order)
-            except ParkingPermitValidationError as exc:
-                logger.error(
-                    "Paid order requires reconciliation: order %s: %s",
-                    order.pk,
-                    exc,
-                )
-                self._reconcile_invalid_paid_order(order, pending_extensions, exc)
-                order.payment_processed_at = tz.now()
-                order.save(update_fields=["payment_processed_at"])
-                return bad_request_response(str(exc))
-            order.status = OrderStatus.CONFIRMED
-            order.payment_type = OrderPaymentType.ONLINE_PAYMENT
-            order.paid_time = tz.now()
-            order.save()
-
-            order.process_order_extension_requests()
-
-            contract_type = ""
-            for permit in order.permits.all():
-                contract_type = permit.contract_type
-                permit.status = ParkingPermitStatus.VALID
-
-                # Subscription renewed type order has always only one permit
-                if order.type == OrderType.SUBSCRIPTION_RENEWED:
-                    permit.renew_open_ended_permit()
-                    send_permit_email(PermitEmailType.UPDATED, permit)
-                    logger.info(
-                        f"Permit {permit.pk} renewed, new permit validity period is:"
-                        f" {permit.start_time} - {permit.end_time}"
-                    )
-
-                if order.type == OrderType.VEHICLE_CHANGED:
-                    if (
-                        permit.consent_low_emission_accepted
-                        and permit.vehicle.is_low_emission
-                    ):
-                        send_vehicle_low_emission_discount_email(
-                            PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_DEACTIVATED,
-                            permit,
-                        )
-                    if permit.next_vehicle:
-                        permit.vehicle = permit.next_vehicle
-                        permit.next_vehicle = None
-                        permit.save()
-                        send_permit_email(PermitEmailType.UPDATED, permit)
-                    logger.info(
-                        f"Permit {permit.pk} vehicle changed to "
-                        f"vehicle_id={permit.vehicle.pk}"
-                    )
-
-                if order.type == OrderType.ADDRESS_CHANGED:
-                    if (
-                        permit.consent_low_emission_accepted
-                        and permit.vehicle.is_low_emission
-                    ):
-                        send_vehicle_low_emission_discount_email(
-                            PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_DEACTIVATED,
-                            permit,
-                        )
-                    permit.parking_zone = permit.next_parking_zone
-                    permit.next_parking_zone = None
-                    permit.address = permit.next_address
-                    permit.next_address = None
-                    permit.save()
-                    send_permit_email(PermitEmailType.UPDATED, permit)
-                    logger.info(
-                        f"Permit {permit.pk} address changed to "
-                        f"address_id={permit.address.pk}"
-                    )
-
-                if order.type == OrderType.CREATED:
-                    permit.save()
-                    send_permit_email(PermitEmailType.CREATED, permit)
-                    logger.info(f"Permit {permit.pk} created")
-
-                if (
-                    permit.consent_low_emission_accepted
-                    and permit.vehicle.is_low_emission
-                ):
-                    send_vehicle_low_emission_discount_email(
-                        PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED, permit
-                    )
-
-                sync_with_parkkihubi(permit)
-            logger.info(
-                f"{order} with talpa_order_id: {talpa_order_id} is confirmed \
-                        and order permits are set to VALID. "
-                f"Permit contract type is {contract_type}"
-            )
-            order.payment_processed_at = tz.now()
-            order.save(update_fields=["payment_processed_at"])
-            return Response({"message": "Payment received"}, status=200)
-        else:
-            order.permit_extension_requests.cancel_pending()
-            return bad_request_response(f"Unknown payment event type {event_type}")
+            return self._handle_paid_event(order, talpa_order_id)
+        order.permit_extension_requests.cancel_pending()
+        return bad_request_response(f"Unknown payment event type {event_type}")
 
 
 class OrderView(TalpaWebhookView):
