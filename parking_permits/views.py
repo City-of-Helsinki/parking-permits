@@ -877,6 +877,100 @@ class OrderView(TalpaWebhookView):
 
 
 class SubscriptionView(TalpaWebhookView):
+    @staticmethod
+    def _create_subscription(
+        order, talpa_order_id, talpa_order_item_id, talpa_subscription_id, event_time
+    ):
+        logger.info(f"Creating new subscription: {talpa_subscription_id}")
+        try:
+            validated_subscription_data = SubscriptionValidator.validate_subscription(
+                str(order.customer.user.uuid),
+                talpa_subscription_id,
+                talpa_order_id,
+                talpa_order_item_id,
+            )
+        except SubscriptionValidationError as e:
+            return bad_request_response(f"Subscription validation failed. Error = {e}")
+
+        meta = validated_subscription_data.get("meta")
+        meta_item = get_meta_item(meta, "permitId")
+        permit_id = meta_item.get("value") if meta_item else None
+        if not permit_id:
+            return bad_request_response(
+                "No permitId key available in meta list of key-value pairs"
+            )
+
+        order_item_qs = OrderItem.objects.filter(
+            order__talpa_order_id=talpa_order_id,
+            permit_id=permit_id,
+        ).select_related("permit")
+        order_item = order_item_qs.first()
+        if not order_item:
+            return not_found_response(
+                f"Order item for order {order.talpa_order_id} "
+                f"and permit {permit_id} not found"
+            )
+
+        permit = order_item.permit
+        if permit.contract_type != ContractType.OPEN_ENDED:
+            return bad_request_response("Permit contract type differs from open ended.")
+
+        subscription = Subscription.objects.create(
+            talpa_subscription_id=talpa_subscription_id,
+            status=SubscriptionStatus.CONFIRMED,
+            created_by=order.customer.user,
+        )
+        subscription.created_at = event_time or tz.localtime(tz.now())
+        subscription.save()
+        order_item.talpa_order_item_id = talpa_order_item_id
+        order_item.subscription = subscription
+        order_item.save()
+        logger.info(
+            f"Subscription {subscription} created and order item {order_item} updated"
+        )
+        return Response({"message": "Subscription created"}, status=200)
+
+    @staticmethod
+    def _cancel_subscription(order, talpa_order_id, talpa_subscription_id, request):
+        logger.info(f"Cancelling subscription: {talpa_subscription_id}")
+        if order.status == OrderStatus.CANCELLED:
+            return ok_response(f"Order {talpa_order_id} is already cancelled")
+        try:
+            subscription = Subscription.objects.get(
+                talpa_subscription_id=talpa_subscription_id
+            )
+        except Subscription.DoesNotExist:
+            return not_found_response(
+                f"Subscription {talpa_subscription_id} does not exist"
+            )
+        if subscription.status == SubscriptionStatus.CANCELLED:
+            return ok_response(
+                f"Subscription {talpa_subscription_id} is already cancelled"
+            )
+        order_item = subscription.order_items.first()
+        permit = order_item.permit
+        if permit.status == ParkingPermitStatus.CLOSED:
+            return ok_response(
+                f"Subscription {talpa_subscription_id} permit "
+                f"{permit.id} is already closed"
+            )
+        CustomerPermit(permit.customer_id).end(
+            [permit.id],
+            ParkingPermitEndType.AFTER_CURRENT_PERIOD,
+            iban="",
+            subscription_cancel_reason=request.data.get("reason"),
+            cancel_from_talpa=False,
+            force_end=True,
+        )
+        logger.info(
+            f"Subscription {talpa_subscription_id} cancelled and "
+            f"permit ended after current period"
+        )
+        return Response(
+            {"message": f"Subscription {talpa_subscription_id} cancelled"},
+            status=200,
+        )
+
     @swagger_auto_schema(
         operation_description="Process subscription notifications.",
         request_body=SubscriptionSerializer,
@@ -941,102 +1035,18 @@ class SubscriptionView(TalpaWebhookView):
             )
 
         if event_type == "SUBSCRIPTION_CREATED":
-            logger.info(f"Creating new subscription: {talpa_subscription_id}")
-            try:
-                validated_subscription_data = (
-                    SubscriptionValidator.validate_subscription(
-                        str(order.customer.user.uuid),
-                        talpa_subscription_id,
-                        talpa_order_id,
-                        talpa_order_item_id,
-                    )
-                )
-            except SubscriptionValidationError as e:
-                return bad_request_response(
-                    f"Subscription validation failed. Error = {e}"
-                )
-
-            meta = validated_subscription_data.get("meta")
-            meta_item = get_meta_item(meta, "permitId")
-            permit_id = meta_item.get("value") if meta_item else None
-            if not permit_id:
-                return bad_request_response(
-                    "No permitId key available in meta list of key-value pairs"
-                )
-
-            order_item_qs = OrderItem.objects.filter(
-                order__talpa_order_id=talpa_order_id,
-                permit_id=permit_id,
-            ).select_related("permit")
-            order_item = order_item_qs.first()
-            if not order_item:
-                return not_found_response(
-                    f"Order item for order {order.talpa_order_id} "
-                    f"and permit {permit_id} not found"
-                )
-
-            permit = order_item.permit
-            if permit.contract_type != ContractType.OPEN_ENDED:
-                return bad_request_response(
-                    "Permit contract type differs from open ended."
-                )
-
-            subscription = Subscription.objects.create(
-                talpa_subscription_id=talpa_subscription_id,
-                status=SubscriptionStatus.CONFIRMED,
-                created_by=order.customer.user,
+            return self._create_subscription(
+                order,
+                talpa_order_id,
+                talpa_order_item_id,
+                talpa_subscription_id,
+                event_time,
             )
-            subscription.created_at = event_time or tz.localtime(tz.now())
-            subscription.save()
-            order_item.talpa_order_item_id = talpa_order_item_id
-            order_item.subscription = subscription
-            order_item.save()
-            logger.info(
-                f"Subscription {subscription} created and "
-                f"order item {order_item} updated"
-            )
-            return Response({"message": "Subscription created"}, status=200)
         elif event_type == "SUBSCRIPTION_CANCELLED":
-            logger.info(f"Cancelling subscription: {talpa_subscription_id}")
-            if order.status == OrderStatus.CANCELLED:
-                return ok_response(f"Order {talpa_order_id} is already cancelled")
-            try:
-                subscription = Subscription.objects.get(
-                    talpa_subscription_id=talpa_subscription_id
-                )
-            except Subscription.DoesNotExist:
-                return not_found_response(
-                    f"Subscription {talpa_subscription_id} does not exist"
-                )
-            if subscription.status == SubscriptionStatus.CANCELLED:
-                return ok_response(
-                    f"Subscription {talpa_subscription_id} is already cancelled"
-                )
-            order_item = subscription.order_items.first()
-            permit = order_item.permit
-            if permit.status == ParkingPermitStatus.CLOSED:
-                return ok_response(
-                    f"Subscription {talpa_subscription_id} permit "
-                    f"{permit.id} is already closed"
-                )
-            CustomerPermit(permit.customer_id).end(
-                [permit.id],
-                ParkingPermitEndType.AFTER_CURRENT_PERIOD,
-                iban="",
-                subscription_cancel_reason=request.data.get("reason"),
-                cancel_from_talpa=False,
-                force_end=True,
+            return self._cancel_subscription(
+                order, talpa_order_id, talpa_subscription_id, request
             )
-            logger.info(
-                f"Subscription {talpa_subscription_id} cancelled and "
-                f"permit ended after current period"
-            )
-            return Response(
-                {"message": f"Subscription {talpa_subscription_id} cancelled"},
-                status=200,
-            )
-        else:
-            return bad_request_response(f"Unknown subscription event type {event_type}")
+        return bad_request_response(f"Unknown subscription event type {event_type}")
 
 
 class ParkingPermitGDPRScopesPermission(GDPRScopesPermission):
