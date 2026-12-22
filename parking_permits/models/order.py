@@ -189,45 +189,44 @@ class OrderManager(SerializableMixin.SerializableManager):
         for permit in permits:
             order.vehicles.append(permit.vehicle.registration_number)
             order.save()
-            first_order_item = True
-            products_with_quantity = permit.get_products_with_quantities()
-            for product, quantity, date_range in products_with_quantity:
-                if quantity > 0:
-                    regular, discounted = product.tariff_prices(
-                        permit.is_secondary_vehicle
-                    )
-                    unit_price = (
-                        discounted if permit.vehicle.is_low_emission else regular
-                    )
-                    start_date, end_date = date_range
-                    if permit.is_open_ended:
-                        end_date = tz.localdate(
-                            permit.current_period_end_time_with_fixed_months(1)
-                        )
-                    OrderItem.objects.create(
-                        order=order,
-                        product=product,
-                        permit=permit,
-                        regular_unit_price=regular,
-                        discounted_unit_price=discounted,
-                        unit_price=unit_price,
-                        payment_unit_price=unit_price,
-                        vat=product.vat,
-                        quantity=quantity,
-                        start_time=(
-                            permit.start_time
-                            if first_order_item
-                            else start_date_to_datetime(start_date)
-                        ),
-                        end_time=end_date_to_datetime(end_date),
-                    )
-                    first_order_item = False
+            self._create_order_items_for_permit(order, permit)
             ParkingPermitEventFactory.make_create_order_event(
                 permit, order, created_by=kwargs.get("user", None)
             )
 
         order.permits.add(*permits)
         return order
+
+    def _create_order_items_for_permit(self, order, permit):
+        first_order_item = True
+        products_with_quantity = permit.get_products_with_quantities()
+        for product, quantity, date_range in products_with_quantity:
+            if quantity > 0:
+                regular, discounted = product.tariff_prices(permit.is_secondary_vehicle)
+                unit_price = discounted if permit.vehicle.is_low_emission else regular
+                start_date, end_date = date_range
+                if permit.is_open_ended:
+                    end_date = tz.localdate(
+                        permit.current_period_end_time_with_fixed_months(1)
+                    )
+                OrderItem.objects.create(
+                    order=order,
+                    product=product,
+                    permit=permit,
+                    regular_unit_price=regular,
+                    discounted_unit_price=discounted,
+                    unit_price=unit_price,
+                    payment_unit_price=unit_price,
+                    vat=product.vat,
+                    quantity=quantity,
+                    start_time=(
+                        permit.start_time
+                        if first_order_item
+                        else start_date_to_datetime(start_date)
+                    ),
+                    end_time=end_date_to_datetime(end_date),
+                )
+                first_order_item = False
 
     def create_for_extended_permit(
         self,
