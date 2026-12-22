@@ -460,6 +460,109 @@ def resolve_get_vehicle_information(_obj, info, registration):
     return vehicle
 
 
+def _validate_permit_vehicle_update(permit):
+    if permit.is_fixed_period and not permit.is_valid:
+        raise ParkingPermitValidationError(_("Permit is not valid for a price change"))
+    ensure_not_in_renewal_period([permit])
+
+
+def _save_vehicle_for_permit_price_change(
+    permit, customer, permit_id, vehicle_id, new_vehicle, is_higher_price
+):
+    if is_higher_price:
+        # Changing only the next_vehicle-field avoids the duplicate detection
+        # in ParkingPermit.save() => validate that we are not introducing a duplicate:
+        non_duplicable_statuses = [
+            ParkingPermitStatus.VALID,
+            ParkingPermitStatus.PAYMENT_IN_PROGRESS,
+            ParkingPermitStatus.DRAFT,
+            ParkingPermitStatus.PRELIMINARY,
+        ]
+        duplicate_query = ParkingPermit.objects.filter(
+            customer=customer, vehicle_id=vehicle_id, status__in=non_duplicable_statuses
+        ).exclude(id=permit_id)
+        if duplicate_query.exists():
+            raise DuplicatePermitError(_("Permit for a given vehicle already exist."))
+
+        permit.next_vehicle = new_vehicle
+    else:
+        permit.vehicle = new_vehicle
+    permit.save()
+
+
+def _create_vehicle_change_checkout(customer, changes, request):
+    new_order = Order.objects.create_renewal_order(
+        customer,
+        status=OrderStatus.CONFIRMED,
+        price_changes=changes,
+        order_type=OrderType.VEHICLE_CHANGED,
+        payment_type=OrderPaymentType.ONLINE_PAYMENT,
+        user=request.user,
+        create_renew_order_event=True,
+    )
+    return TalpaOrderManager.send_to_talpa(new_order)
+
+
+def _create_vehicle_change_refunds(
+    permit, latest_order, price_change_list, new_vehicle, request, iban
+):
+    refunds = []
+    for item in price_change_list:
+        amount = item["price_change"] * item["month_count"]
+        refund = create_refund(
+            user=request.user,
+            permits=[permit],
+            orders=[latest_order],
+            amount=Decimal(abs(amount)),
+            iban=iban if iban else "",
+            vat=(
+                item["price_change_vat_percent"] / 100
+                if item["price_change_vat_percent"]
+                else DEFAULT_VAT
+            ),
+            description=f"Refund for updating permits, "
+            f"customer switched vehicle to: {new_vehicle}",
+        )
+        refunds.append(refund)
+        logger.info(f"Refund for updating permits created: {refund}")
+
+
+def _handle_permit_vehicle_price_change(
+    customer,
+    permit,
+    new_vehicle,
+    price_change_list,
+    permit_total_price_change,
+    changes,
+    is_higher_price,
+    request,
+    iban,
+):
+    checkout_url = None
+    talpa_order_created = False
+    if permit_total_price_change:
+        latest_order = permit.latest_order
+        if is_higher_price:
+            """New price is higher: generate a checkout request"""
+            checkout_url = _create_vehicle_change_checkout(customer, changes, request)
+            permit.status = ParkingPermitStatus.PAYMENT_IN_PROGRESS
+            talpa_order_created = True
+        elif permit.is_fixed_period:
+            apply_prepaid_price_change(
+                customer,
+                changes,
+                request.user,
+                iban,
+                f"Refund for switching permit vehicle to {new_vehicle}",
+            )
+        else:
+            """New price is lower: generate refunds"""
+            _create_vehicle_change_refunds(
+                permit, latest_order, price_change_list, new_vehicle, request, iban
+            )
+    return checkout_url, talpa_order_created
+
+
 @mutation.field("updatePermitVehicle")
 @is_authenticated
 @audit_logger.autolog(
@@ -484,9 +587,7 @@ def resolve_update_permit_vehicle(
     permit = ParkingPermit.objects.select_for_update().get(
         id=permit_id, customer=customer
     )
-    if permit.is_fixed_period and not permit.is_valid:
-        raise ParkingPermitValidationError(_("Permit is not valid for a price change"))
-    ensure_not_in_renewal_period([permit])
+    _validate_permit_vehicle_update(permit)
     old_registration_number = permit.vehicle.registration_number
 
     audit_msg.target = permit
@@ -506,73 +607,22 @@ def resolve_update_permit_vehicle(
 
     is_higher_price = permit_total_price_change > 0
 
-    if is_higher_price:
-        # Changing only the next_vehicle-field avoids the duplicate detection
-        # in ParkingPermit.save() => validate that we are not introducing a duplicate:
-        non_duplicable_statuses = [
-            ParkingPermitStatus.VALID,
-            ParkingPermitStatus.PAYMENT_IN_PROGRESS,
-            ParkingPermitStatus.DRAFT,
-            ParkingPermitStatus.PRELIMINARY,
-        ]
-        duplicate_query = ParkingPermit.objects.filter(
-            customer=customer, vehicle_id=vehicle_id, status__in=non_duplicable_statuses
-        ).exclude(id=permit_id)
-        if duplicate_query.exists():
-            raise DuplicatePermitError(_("Permit for a given vehicle already exist."))
-
-        permit.next_vehicle = new_vehicle
-        permit.save()
-    else:
-        permit.vehicle = new_vehicle
-        permit.save()
+    _save_vehicle_for_permit_price_change(
+        permit, customer, permit_id, vehicle_id, new_vehicle, is_higher_price
+    )
 
     changes = {permit.pk: price_change_list} if permit.is_fixed_period else None
-    if permit_total_price_change:
-        latest_order = permit.latest_order
-        if is_higher_price:
-            """New price is higher: generate a checkout request"""
-            new_order = Order.objects.create_renewal_order(
-                customer,
-                status=OrderStatus.CONFIRMED,
-                price_changes=changes,
-                order_type=OrderType.VEHICLE_CHANGED,
-                payment_type=OrderPaymentType.ONLINE_PAYMENT,
-                user=request.user,
-                create_renew_order_event=True,
-            )
-            checkout_url = TalpaOrderManager.send_to_talpa(new_order)
-            permit.status = ParkingPermitStatus.PAYMENT_IN_PROGRESS
-            talpa_order_created = True
-        elif permit.is_fixed_period:
-            apply_prepaid_price_change(
-                customer,
-                changes,
-                request.user,
-                iban,
-                f"Refund for switching permit vehicle to {new_vehicle}",
-            )
-        else:
-            """New price is lower: generate refunds"""
-            refunds = []
-            for item in price_change_list:
-                amount = item["price_change"] * item["month_count"]
-                refund = create_refund(
-                    user=request.user,
-                    permits=[permit],
-                    orders=[latest_order],
-                    amount=Decimal(abs(amount)),
-                    iban=iban if iban else "",
-                    vat=(
-                        item["price_change_vat_percent"] / 100
-                        if item["price_change_vat_percent"]
-                        else DEFAULT_VAT
-                    ),
-                    description=f"Refund for updating permits, "
-                    f"customer switched vehicle to: {new_vehicle}",
-                )
-                refunds.append(refund)
-                logger.info(f"Refund for updating permits created: {refund}")
+    checkout_url, talpa_order_created = _handle_permit_vehicle_price_change(
+        customer,
+        permit,
+        new_vehicle,
+        price_change_list,
+        permit_total_price_change,
+        changes,
+        is_higher_price,
+        request,
+        iban,
+    )
 
     permit.vehicle_changed = False
     permit.vehicle_changed_date = None
