@@ -723,6 +723,146 @@ def resolve_remove_temporary_vehicle(_obj, info, permit_id, audit_msg: AuditMsg 
     return CustomerPermit(request.user.customer.id).remove_temporary_vehicle(permit_id)
 
 
+def _get_active_permits_for_address_change(customer):
+    permits = (
+        ParkingPermit.objects.select_for_update()
+        .active()
+        .filter(customer=customer)
+        .order_by("pk")
+    )
+    if len(permits) == 0:
+        logger.error(f"No active permits for the customer: {customer}")
+        raise ObjectNotFoundError(_("No active permits for the customer"))
+    return permits
+
+
+def _validate_address_change_permit_zones(customer, permits):
+    # check that active permits are all in the same zone
+    permit_zone_ids = [permit.parking_zone_id for permit in permits]
+    if len(set(permit_zone_ids)) > 1:
+        logger.error(
+            f"updatePermitsAddress: active permits have conflict "
+            f"parking zones. Customer: {customer}"
+        )
+        raise ParkingZoneError(_("Conflict parking zones for active permits"))
+
+
+def _clear_address_change_flags(permits):
+    for permit in permits:
+        permit.address_changed = False
+        permit.address_changed_date = None
+        permit.save()
+
+
+def _get_fixed_period_address_price_changes(fixed_period_permits, new_zone):
+    if any(not permit.is_valid for permit in fixed_period_permits):
+        raise ParkingPermitValidationError(_("Permit is not valid for a price change"))
+    changes = {
+        permit.pk: permit.get_price_change_list(
+            new_zone=new_zone, is_low_emission=permit.vehicle.is_low_emission
+        )
+        for permit in fixed_period_permits
+    }
+    return changes, price_change_total(changes)
+
+
+def _apply_fixed_period_address_change(
+    customer,
+    fixed_period_permits,
+    new_zone,
+    address,
+    address_apartment,
+    address_apartment_sv,
+    changes,
+    request,
+    iban,
+):
+    old_zone_name = fixed_period_permits[0].parking_zone.name
+    fixed_period_permits.update(
+        parking_zone=new_zone,
+        address=address,
+        address_apartment=address_apartment,
+        address_apartment_sv=address_apartment_sv,
+    )
+    for permit in fixed_period_permits:
+        ParkingPermitEventFactory.make_update_permit_event(
+            permit,
+            created_by=request.user,
+            changes={"parking_zone": [old_zone_name, new_zone.name]},
+        )
+
+    if old_zone_name != new_zone.name:
+        apply_prepaid_price_change(
+            customer,
+            changes,
+            request.user,
+            iban,
+            f"Refund for changing permit address to {address}",
+        )
+
+
+def _schedule_fixed_period_address_change(
+    customer,
+    fixed_period_permits,
+    new_zone,
+    address,
+    address_apartment,
+    address_apartment_sv,
+    changes,
+    request,
+):
+    # update permit new zone to next parking zone and
+    # use that in price calculation
+    fixed_period_permits.update(
+        next_parking_zone=new_zone,
+        next_address=address,
+        next_address_apartment=address_apartment,
+        next_address_apartment_sv=address_apartment_sv,
+    )
+    # if price of the permits goes higher, the customer needs to make
+    # extra payments through Talpa before the orders can be set to confirmed
+    new_order = Order.objects.create_renewal_order(
+        customer,
+        status=OrderStatus.DRAFT,
+        order_type=OrderType.ADDRESS_CHANGED,
+        price_changes=changes,
+        payment_type=OrderPaymentType.ONLINE_PAYMENT,
+        user=request.user,
+        create_renew_order_event=True,
+    )
+    checkout_url = TalpaOrderManager.send_to_talpa(new_order)
+    return checkout_url
+
+
+def _notify_fixed_period_address_change(permits):
+    # Refresh the updated fixed-period permits before syncing and emailing.
+    for permit in permits.fixed_period().all():
+        sync_with_parkkihubi(permit)
+        send_permit_email(PermitEmailType.UPDATED, permit)
+
+
+def _update_open_ended_permit_addresses(
+    permits, new_zone, address, address_apartment, address_apartment_sv, request
+):
+    # For open ended permits, Talpa gets the updated price for the next month.
+    for permit in permits.open_ended().all():
+        with ModelDiffer(permit, fields=EventFields.PERMIT) as permit_diff:
+            permit.parking_zone = new_zone
+            permit.address = address
+            permit.address_apartment = address_apartment
+            permit.address_apartment_sv = address_apartment_sv
+            permit.save()
+
+        ParkingPermitEventFactory.make_update_permit_event(
+            permit,
+            created_by=request.user,
+            changes=permit_diff,
+        )
+
+        sync_with_parkkihubi(permit)
+        send_permit_email(PermitEmailType.UPDATED, permit)
+
+
 @mutation.field("changeAddress")
 @is_authenticated
 @audit_logger.autolog(
@@ -747,123 +887,47 @@ def resolve_change_address(
         address_apartment_sv = customer.other_address_apartment_sv
     new_zone = address.zone
 
-    permits = (
-        ParkingPermit.objects.select_for_update()
-        .active()
-        .filter(customer=customer)
-        .order_by("pk")
-    )
-    if len(permits) == 0:
-        logger.error(f"No active permits for the customer: {customer}")
-        raise ObjectNotFoundError(_("No active permits for the customer"))
-
+    permits = _get_active_permits_for_address_change(customer)
     audit_msg.target = permits
-
-    # check that active permits are all in the same zone
-    permit_zone_ids = [permit.parking_zone_id for permit in permits]
-    if len(set(permit_zone_ids)) > 1:
-        logger.error(
-            f"updatePermitsAddress: active permits have conflict "
-            f"parking zones. Customer: {customer}"
-        )
-        raise ParkingZoneError(_("Conflict parking zones for active permits"))
-
-    # Shared address: blocked if any of the customer's permits is being renewed
+    _validate_address_change_permit_zones(customer, permits)
     ensure_not_in_renewal_period(permits)
 
     response = {"success": True}
-
-    # clear previous permit address changed statuses
-    for permit in permits:
-        permit.address_changed = False
-        permit.address_changed_date = None
-        permit.save()
+    _clear_address_change_flags(permits)
 
     fixed_period_permits = permits.fixed_period()
     if len(fixed_period_permits) > 0:
-        if any(not permit.is_valid for permit in fixed_period_permits):
-            raise ParkingPermitValidationError(
-                _("Permit is not valid for a price change")
-            )
-        changes = {
-            permit.pk: permit.get_price_change_list(
-                new_zone=new_zone, is_low_emission=permit.vehicle.is_low_emission
-            )
-            for permit in fixed_period_permits
-        }
-        customer_total_price_change = price_change_total(changes)
+        changes, customer_total_price_change = _get_fixed_period_address_price_changes(
+            fixed_period_permits, new_zone
+        )
         if customer_total_price_change <= 0:
-            old_zone_name = fixed_period_permits[0].parking_zone.name
-            fixed_period_permits.update(
-                parking_zone=new_zone,
-                address=address,
-                address_apartment=address_apartment,
-                address_apartment_sv=address_apartment_sv,
-            )
-            for permit in fixed_period_permits:
-                ParkingPermitEventFactory.make_update_permit_event(
-                    permit,
-                    created_by=request.user,
-                    changes={"parking_zone": [old_zone_name, new_zone.name]},
-                )
-
-            if old_zone_name != new_zone.name:
-                apply_prepaid_price_change(
-                    customer,
-                    changes,
-                    request.user,
-                    iban,
-                    f"Refund for changing permit address to {address}",
-                )
-        if customer_total_price_change > 0:
-            # update permit new zone to next parking zone and
-            # use that in price calculation
-            fixed_period_permits.update(
-                next_parking_zone=new_zone,
-                next_address=address,
-                next_address_apartment=address_apartment,
-                next_address_apartment_sv=address_apartment_sv,
-            )
-            # if price of the permits goes higher, the customer needs to make
-            # extra payments through Talpa before the orders can be set to confirmed
-            new_order = Order.objects.create_renewal_order(
+            _apply_fixed_period_address_change(
                 customer,
-                status=OrderStatus.DRAFT,
-                order_type=OrderType.ADDRESS_CHANGED,
-                price_changes=changes,
-                payment_type=OrderPaymentType.ONLINE_PAYMENT,
-                user=request.user,
-                create_renew_order_event=True,
+                fixed_period_permits,
+                new_zone,
+                address,
+                address_apartment,
+                address_apartment_sv,
+                changes,
+                request,
+                iban,
             )
-            response["checkout_url"] = TalpaOrderManager.send_to_talpa(new_order)
+        if customer_total_price_change > 0:
+            response["checkout_url"] = _schedule_fixed_period_address_change(
+                customer,
+                fixed_period_permits,
+                new_zone,
+                address,
+                address_apartment,
+                address_apartment_sv,
+                changes,
+                request,
+            )
             fixed_period_permits.update(status=ParkingPermitStatus.PAYMENT_IN_PROGRESS)
         else:
-            # Refresh the updated fixed-period permits and
-            # send email and update parkkihubi
-            fixed_period_permits = permits.fixed_period().all()
-            for permit in fixed_period_permits:
-                sync_with_parkkihubi(permit)
-                send_permit_email(PermitEmailType.UPDATED, permit)
+            _notify_fixed_period_address_change(permits)
 
-    # For open ended permits, it's enough to update the permit zone
-    # as Talpa will get the updated price based on new zone when
-    # asking permit price for next month
-    open_ended_permits = permits.open_ended().all()
-    for permit in open_ended_permits:
-        with ModelDiffer(permit, fields=EventFields.PERMIT) as permit_diff:
-            permit.parking_zone = new_zone
-            permit.address = address
-            permit.address_apartment = address_apartment
-            permit.address_apartment_sv = address_apartment_sv
-            permit.save()
-
-        ParkingPermitEventFactory.make_update_permit_event(
-            permit,
-            created_by=request.user,
-            changes=permit_diff,
-        )
-
-        sync_with_parkkihubi(permit)
-        send_permit_email(PermitEmailType.UPDATED, permit)
-
+    _update_open_ended_permit_addresses(
+        permits, new_zone, address, address_apartment, address_apartment_sv, request
+    )
     return response
