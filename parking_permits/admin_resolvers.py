@@ -804,29 +804,15 @@ def resident_price_changes(permit, zone, is_low_emission):
     }
 
 
-@mutation.field("updateResidentPermit")
-@is_customer_service
-@audit_logger.autolog(
-    AuditMsg(
-        "Admin updated resident permit.",
-        operation=audit.Operation.UPDATE,
-    ),
-    add_kwarg=True,
-)
-@transaction.atomic
-def resolve_update_resident_permit(
-    obj, info, permit_id, permit_info, iban=None, audit_msg: AuditMsg = None
-):
+def _get_resident_permit_for_update(permit_id):
     try:
         permit = ParkingPermit.objects.get(id=permit_id)
     except ParkingPermit.DoesNotExist:
         raise ObjectNotFoundError(PARKING_PERMIT_NOT_FOUND)
+    return permit
 
-    request = info.context["request"]
-    audit_msg.target = permit
-    customer_info = permit_info["customer"]
-    security_ban = customer_info.get("address_security_ban", False)
 
+def _validate_resident_permit_update(permit, customer_info, permit_info):
     national_id_number = customer_info["national_id_number"]
     if not national_id_number:
         raise UpdatePermitError(
@@ -845,7 +831,10 @@ def resolve_update_resident_permit(
         raise UpdatePermitError(
             _("Vehicle registration number is mandatory for the permit")
         )
+    return registration_number, vehicle_info
 
+
+def _lock_resident_permit_update(permit, permit_id, registration_number):
     Customer.objects.select_for_update(no_key=True).get(pk=permit.customer_id)
     if permit.has_conflicting_contract_type():
         raise UpdatePermitError(CONTRACT_TYPE_MISMATCH)
@@ -863,8 +852,19 @@ def resolve_update_resident_permit(
         raise UpdatePermitError(
             _("User already has a valid other permit for the given vehicle.")
         )
+    return permit, active_permits
 
+
+def _prepare_resident_permit_update(
+    permit,
+    permit_info,
+    customer_info,
+    security_ban,
+    active_permits,
+    registration_number,
+):
     vehicle_changed = False
+    previous_permit = None
     previous_vehicle_registration_number = permit.vehicle.registration_number
     if registration_number != previous_vehicle_registration_number:
         previous_permit = deepcopy(permit)
@@ -901,6 +901,19 @@ def resolve_update_resident_permit(
         permit.address_changed_date = None
         permit.save()
 
+    return (
+        vehicle_changed,
+        previous_permit,
+        address_changed,
+        permit_address,
+        new_zone,
+        zone_changed,
+    )
+
+
+def _update_resident_permit_vehicle_and_prices(
+    permit, vehicle_info, permit_info, vehicle_changed, new_zone, zone_changed
+):
     price_changes = {}
     previous_low_emission = permit.vehicle.is_low_emission
     vehicle = update_or_create_vehicle(vehicle_info)
@@ -917,10 +930,16 @@ def resolve_update_resident_permit(
     ):
         raise UpdatePermitError(_("Permit is not valid for a price change"))
     customer_total_price_change = price_change_total(price_changes)
-    customer = update_or_create_customer(customer_info)
+    return vehicle, price_changes, customer_total_price_change
 
-    bypass_traficom_validation = permit_info.get("bypass_traficom_validation", False)
 
+def _save_resident_permit_update_fields(
+    active_permits,
+    new_zone,
+    permit_address,
+    security_ban,
+    bypass_traficom_validation,
+):
     # Update permit address and zone for all active permits
     for permit in active_permits:
         permit.parking_zone = new_zone
@@ -928,6 +947,8 @@ def resolve_update_resident_permit(
         permit.bypass_traficom_validation = bypass_traficom_validation
         permit.save()
 
+
+def _record_resident_permit_update(permit_id, customer, vehicle, permit_info, request):
     # get updated permit info
     permit = ParkingPermit.objects.get(id=permit_id)
 
@@ -956,7 +977,19 @@ def resolve_update_resident_permit(
     )
     # get updated permit info
     permit = ParkingPermit.objects.get(id=permit_id)
+    return permit
 
+
+def _apply_resident_permit_price_change(
+    permit,
+    customer,
+    customer_total_price_change,
+    price_changes,
+    zone_changed,
+    request,
+    iban,
+    permit_id,
+):
     if customer_total_price_change > 0:
         logger.info(f"Creating renewal order for permit: {permit.id}")
         new_order = Order.objects.create_renewal_order(
@@ -975,8 +1008,10 @@ def resolve_update_resident_permit(
             f"Refund for prepaid permit update: {permit_id}",
         )
 
-    sync_with_parkkihubi(permit)
 
+def _send_resident_permit_update_notifications(
+    permit, active_permits, address_changed, vehicle_changed, previous_permit
+):
     if address_changed:
         for active_permit in active_permits.all():
             send_permit_email(PermitEmailType.UPDATED, active_permit)
@@ -993,6 +1028,84 @@ def resolve_update_resident_permit(
             send_vehicle_low_emission_discount_email(
                 PermitEmailType.VEHICLE_LOW_EMISSION_DISCOUNT_ACTIVATED, permit
             )
+
+
+@mutation.field("updateResidentPermit")
+@is_customer_service
+@audit_logger.autolog(
+    AuditMsg(
+        "Admin updated resident permit.",
+        operation=audit.Operation.UPDATE,
+    ),
+    add_kwarg=True,
+)
+@transaction.atomic
+def resolve_update_resident_permit(
+    obj, info, permit_id, permit_info, iban=None, audit_msg: AuditMsg = None
+):
+    permit = _get_resident_permit_for_update(permit_id)
+    request = info.context["request"]
+    audit_msg.target = permit
+    customer_info = permit_info["customer"]
+    security_ban = customer_info.get("address_security_ban", False)
+    registration_number, vehicle_info = _validate_resident_permit_update(
+        permit, customer_info, permit_info
+    )
+    permit, active_permits = _lock_resident_permit_update(
+        permit, permit_id, registration_number
+    )
+    (
+        vehicle_changed,
+        previous_permit,
+        address_changed,
+        permit_address,
+        new_zone,
+        zone_changed,
+    ) = _prepare_resident_permit_update(
+        permit,
+        permit_info,
+        customer_info,
+        security_ban,
+        active_permits,
+        registration_number,
+    )
+
+    vehicle, price_changes, customer_total_price_change = (
+        _update_resident_permit_vehicle_and_prices(
+            permit,
+            vehicle_info,
+            permit_info,
+            vehicle_changed,
+            new_zone,
+            zone_changed,
+        )
+    )
+    customer = update_or_create_customer(customer_info)
+    bypass_traficom_validation = permit_info.get("bypass_traficom_validation", False)
+    _save_resident_permit_update_fields(
+        active_permits,
+        new_zone,
+        permit_address,
+        security_ban,
+        bypass_traficom_validation,
+    )
+    permit = _record_resident_permit_update(
+        permit_id, customer, vehicle, permit_info, request
+    )
+    _apply_resident_permit_price_change(
+        permit,
+        customer,
+        customer_total_price_change,
+        price_changes,
+        zone_changed,
+        request,
+        iban,
+        permit_id,
+    )
+    sync_with_parkkihubi(permit)
+    _send_resident_permit_update_notifications(
+        permit, active_permits, address_changed, vehicle_changed, previous_permit
+    )
     return {"success": True}
 
 
