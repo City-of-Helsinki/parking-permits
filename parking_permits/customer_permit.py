@@ -294,28 +294,7 @@ class CustomerPermit:
                 contract_type = primary_permit.contract_type
                 primary_vehicle = not primary_permit.primary_vehicle
 
-            if settings.TRAFICOM_CHECK:
-                self.customer.fetch_driving_licence_detail()
-
-            vehicle = self.customer.fetch_vehicle_detail(registration)
-            if settings.TRAFICOM_CHECK:
-                is_user_of_vehicle = self.customer.is_user_of_vehicle(vehicle)
-                if not is_user_of_vehicle:
-                    raise TraficomFetchVehicleError(
-                        _(
-                            "Owner/holder data of a vehicle could not be verified. "
-                            "Please check with Traficom for data transfer restrictions."
-                        )
-                    )
-
-                has_valid_licence = self.customer.has_valid_driving_licence_for_vehicle(
-                    vehicle
-                )
-                if not has_valid_licence:
-                    raise TraficomFetchVehicleError(
-                        _("Customer does not have a valid driving licence")
-                    )
-
+            vehicle = self._fetch_verified_vehicle(registration)
             start_time = (
                 max(tz.now(), primary_permit.start_time) if primary_permit else tz.now()
             )
@@ -345,6 +324,30 @@ class CustomerPermit:
             )
 
             return permit
+
+    def _fetch_verified_vehicle(self, registration):
+        if settings.TRAFICOM_CHECK:
+            self.customer.fetch_driving_licence_detail()
+
+        vehicle = self.customer.fetch_vehicle_detail(registration)
+        if settings.TRAFICOM_CHECK:
+            is_user_of_vehicle = self.customer.is_user_of_vehicle(vehicle)
+            if not is_user_of_vehicle:
+                raise TraficomFetchVehicleError(
+                    _(
+                        "Owner/holder data of a vehicle could not be verified. "
+                        "Please check with Traficom for data transfer restrictions."
+                    )
+                )
+
+            has_valid_licence = self.customer.has_valid_driving_licence_for_vehicle(
+                vehicle
+            )
+            if not has_valid_licence:
+                raise TraficomFetchVehicleError(
+                    _("Customer does not have a valid driving licence")
+                )
+        return vehicle
 
     def delete(self, permit_id):
         permit = ParkingPermit.objects.get(customer=self.customer, id=permit_id)
