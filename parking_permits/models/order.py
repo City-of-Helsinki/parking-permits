@@ -320,15 +320,9 @@ class OrderManager(SerializableMixin.SerializableManager):
         Create new order for updated permits information that affect
         permit prices, e.g. change address or change vehicle.
         """
-        customer_permits = ParkingPermit.objects.filter(
-            customer=customer, status=ParkingPermitStatus.VALID
+        customer_permits = self._get_customer_permits_for_renewal(
+            customer, price_changes
         )
-        if price_changes is not None:
-            customer_permits = customer_permits.filter(pk__in=price_changes)
-            if len(customer_permits) != len(price_changes):
-                raise OrderCreationFailedError(
-                    "Permit is no longer valid for a price change"
-                )
         self._validate_customer_permits(customer_permits, order_type)
 
         try:
@@ -347,49 +341,82 @@ class OrderManager(SerializableMixin.SerializableManager):
             new_order.paid_time = tz.now()
             new_order.save()
 
-        for permit in customer_permits:
-            vehicle = permit.next_vehicle if permit.next_vehicle else permit.vehicle
-            new_order.vehicles.append(vehicle.registration_number)
-            new_order.save()
-            if permit.is_fixed_period:
-                if price_changes is None:
-                    lines = permit.fixed_period_price_changes(
-                        permit.next_parking_zone or permit.parking_zone,
-                        vehicle.is_low_emission,
-                        use_item_price=True,
-                    )
-                else:
-                    lines = price_changes[permit.pk]
-                for line in lines:
-                    regular, discounted = line["tariff_prices"]
-                    OrderItem.objects.create(
-                        order=new_order,
-                        permit=permit,
-                        product=line["tariff_product"],
-                        regular_unit_price=regular,
-                        discounted_unit_price=discounted,
-                        unit_price=line["new_price"],
-                        payment_unit_price=line["price_change"],
-                        vat=line["price_change_vat_percent"] / 100,
-                        quantity=line["month_count"],
-                        start_time=start_date_to_datetime(line["start_date"]),
-                        end_time=end_date_to_datetime(line["end_date"]),
-                    )
-            else:
-                self._create_open_ended_renewal_items(new_order, permit, vehicle)
-
-            if create_renew_order_event:
-                ParkingPermitEventFactory.make_renew_order_event(
-                    permit,
-                    new_order,
-                    created_by=kwargs.get("user", None),
-                )
+        self._create_renewal_order_items(
+            new_order,
+            customer_permits,
+            price_changes,
+            create_renew_order_event,
+            kwargs,
+        )
 
         # permits should be added to new order after all
         # calculation and processing are done
         new_order.permits.add(*customer_permits)
 
         return new_order
+
+    def _get_customer_permits_for_renewal(self, customer, price_changes):
+        customer_permits = ParkingPermit.objects.filter(
+            customer=customer, status=ParkingPermitStatus.VALID
+        )
+        if price_changes is not None:
+            customer_permits = customer_permits.filter(pk__in=price_changes)
+            if len(customer_permits) != len(price_changes):
+                raise OrderCreationFailedError(
+                    "Permit is no longer valid for a price change"
+                )
+        return customer_permits
+
+    def _create_renewal_order_items(
+        self,
+        order,
+        customer_permits,
+        price_changes,
+        create_renew_order_event,
+        kwargs,
+    ):
+        for permit in customer_permits:
+            vehicle = permit.next_vehicle if permit.next_vehicle else permit.vehicle
+            order.vehicles.append(vehicle.registration_number)
+            order.save()
+            if permit.is_fixed_period:
+                self._create_fixed_period_renewal_items(
+                    order, permit, vehicle, price_changes
+                )
+            else:
+                self._create_open_ended_renewal_items(order, permit, vehicle)
+
+            if create_renew_order_event:
+                ParkingPermitEventFactory.make_renew_order_event(
+                    permit,
+                    order,
+                    created_by=kwargs.get("user", None),
+                )
+
+    def _create_fixed_period_renewal_items(self, order, permit, vehicle, price_changes):
+        if price_changes is None:
+            lines = permit.fixed_period_price_changes(
+                permit.next_parking_zone or permit.parking_zone,
+                vehicle.is_low_emission,
+                use_item_price=True,
+            )
+        else:
+            lines = price_changes[permit.pk]
+        for line in lines:
+            regular, discounted = line["tariff_prices"]
+            OrderItem.objects.create(
+                order=order,
+                permit=permit,
+                product=line["tariff_product"],
+                regular_unit_price=regular,
+                discounted_unit_price=discounted,
+                unit_price=line["new_price"],
+                payment_unit_price=line["price_change"],
+                vat=line["price_change_vat_percent"] / 100,
+                quantity=line["month_count"],
+                start_time=start_date_to_datetime(line["start_date"]),
+                end_time=end_date_to_datetime(line["end_date"]),
+            )
 
     def _create_open_ended_renewal_items(self, order, permit, vehicle):
         if permit.next_period_start_time >= tz.localdate(permit.end_time):
