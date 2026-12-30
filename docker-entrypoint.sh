@@ -11,10 +11,6 @@ if [[ "$BOOTSTRAP_PARKING_PERMITS" = "True" ]]; then
     python /app/manage.py bootstrap_parking_permits
 fi
 
-if [[ "$INSTALL_PRECOMMIT" = "True" ]]; then
-    pre-commit install --overwrite
-fi
-
 if [[ "$CREATE_SUPERUSER" = "True" ]]; then
     python /app/manage.py createsuperuser --noinput || true
 fi
