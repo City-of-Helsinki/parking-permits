@@ -51,10 +51,7 @@ env = environ.Env(
     TALPA_NAMESPACE=(str, "asukaspysakointi"),
     TALPA_API_KEY=(str, ""),
     TALPA_WEBHOOK_API_KEY=(str, ""),
-    TALPA_MERCHANT_EXPERIENCE_API=(
-        str,
-        "",
-    ),
+    TALPA_MERCHANT_EXPERIENCE_API=(str, ""),
     TALPA_PRODUCT_EXPERIENCE_API=(str, ""),
     TALPA_ORDER_EXPERIENCE_API=(str, ""),
     TALPA_ORDER_PAYMENT_MAX_PERIOD_MINS=(int, 15),
