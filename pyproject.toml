@@ -26,6 +26,7 @@ dependencies = [
     "drf-yasg",                            # generating swagger documentation
     "fpdf",                                # pdf generation
     "helsinki-profile-gdpr-api",           # app for implementing Helsinki profile GDPR API
+    "ipython",                             # improved Python console
     "numpy",                               # scientific computing
     "psycopg[c]",                          # postgres database adapter
     "pycryptodome",                        # cryptographic primitives
@@ -42,7 +43,6 @@ dependencies = [
 dev = [
     "factory-boy",
     "freezegun",
-    "ipython",
     "pyjwt",
     "pytest",
     "pytest-cov",
